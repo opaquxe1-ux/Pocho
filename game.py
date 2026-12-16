@@ -1,4 +1,4 @@
-"""Ppocho (Uno-style) game rules.
+"""Pocho (Uno-style) game rules.
 
 Pure Python with no Discord code in here, so it is easy to test and to tweak.
 
@@ -9,8 +9,6 @@ House rules implemented:
   * Reverse acts like Skip with 2 players.
   * Wild Draw 4 can be played at any time (no challenges).
   * No playable card: draw one. If it is playable you may play it, otherwise pass.
-  * Pressing "Ppocho!" when someone is down to one card: if it is that player, they are
-    safe. If it is anyone else, that player draws 2.
   * First player to empty their hand wins the round.
 """
 from __future__ import annotations
@@ -25,7 +23,6 @@ COLOR_EMOJI = {"R": "🟥", "Y": "🟨", "G": "🟩", "B": "🟦"}
 MIN_PLAYERS = 2
 MAX_PLAYERS = 8
 HAND_SIZE = 7
-POCHO_PENALTY = 2
 
 KIND_LABELS = {
     "skip": "Skip",
@@ -84,7 +81,7 @@ def build_deck() -> list[Card]:
 class Game:
     def __init__(self, players: list[int], rng: random.Random | None = None):
         if not MIN_PLAYERS <= len(players) <= MAX_PLAYERS:
-            raise GameError(f"Ppocho needs {MIN_PLAYERS} to {MAX_PLAYERS} players.")
+            raise GameError(f"Pocho needs {MIN_PLAYERS} to {MAX_PLAYERS} players.")
         self.rng = rng or random.Random()
         self.players = list(players)
 
@@ -107,7 +104,6 @@ class Game:
         self.pending = 0  # draw penalty waiting for the current player
         self.pending_kind: str | None = None  # "+2" or "+4"
         self.drawn: Card | None = None  # card just drawn that may still be played
-        self.vulnerable: int | None = None  # player on one card who hasn't been called
         self.winner: int | None = None
         self.log = f"Game started! First card: {card.text}."
 
@@ -189,7 +185,6 @@ class Game:
         if card.color is None and color not in COLORS:
             raise GameError("Pick a color for your wild card.")
 
-        self.vulnerable = None
         hand = self.hands[player]
         hand.remove(card)
         self.discard.append(card)
@@ -225,10 +220,6 @@ class Game:
             self.log = f"🏆 {me} played their last card and wins!"
             return
 
-        if len(hand) == 1:
-            self.vulnerable = player
-            text += f" {me} has ONE card left. Press Ppocho!"
-
         self.log = text
         self.turn = self._advance(steps)
 
@@ -236,7 +227,6 @@ class Game:
         self._check_turn(player)
         if self.drawn is not None:
             raise GameError("You already drew. Play that card or pass.")
-        self.vulnerable = None
         me = f"<@{player}>"
 
         if self.pending:
@@ -266,26 +256,6 @@ class Game:
         self._check_turn(player)
         if self.drawn is None:
             raise GameError("You can only pass after drawing a card.")
-        self.vulnerable = None
         self.drawn = None
         self.log = f"<@{player}> passed."
         self.turn = self._advance(1)
-
-    def call_pocho(self, presser: int) -> None:
-        if self.winner is not None:
-            raise GameError("The game is over.")
-        if presser not in self.hands:
-            raise GameError("You're not in this game.")
-        target = self.vulnerable
-        if target is None:
-            raise GameError("Nobody needs to call Ppocho right now.")
-        self.vulnerable = None
-        if presser == target:
-            self.log = f"<@{target}> called Ppocho and is safe!"
-        else:
-            cards = self._take(POCHO_PENALTY)
-            self.hands[target].extend(cards)
-            self.log = (
-                f"<@{presser}> caught <@{target}> without calling Ppocho! "
-                f"<@{target}> draws {len(cards)}."
-            )

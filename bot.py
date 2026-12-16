@@ -49,11 +49,9 @@ RULES_TEXT = (
     "🌈 **Wild Draw 4**: choose the color, next player draws 4, unless they stack another "
     "Wild Draw 4. Draw penalties stack up.\n\n"
     "Can't play? **Draw** a card. If it fits you may play it, otherwise **Pass**.\n"
-    "When someone is down to one card, press **Pocho!**. If it's you, you're safe. "
-    "If it's someone else, they draw 2.\n"
     "First to empty their hand wins.\n\n"
     "**Two ways to play:** use the buttons under the table, or the slash commands "
-    "`/pocho hand`, `/pocho play`, `/pocho draw`, `/pocho pass`, `/pocho call`."
+    "`/pocho hand`, `/pocho play`, `/pocho draw` and `/pocho pass`."
 )
 
 
@@ -320,11 +318,6 @@ class TableView(discord.ui.View):
         uid = interaction.user.id
         await act(self.s, interaction, lambda g: g.pass_turn(uid))
 
-    @discord.ui.button(label="Pocho!", emoji="🔔", style=discord.ButtonStyle.danger)
-    async def pocho(self, interaction: discord.Interaction, button: discord.ui.Button):
-        uid = interaction.user.id
-        await act(self.s, interaction, lambda g: g.call_pocho(uid))
-
 
 class HandView(discord.ui.View):
     """Private dropdowns, one per color (max 13 options each, under Discord's 25 limit)."""
@@ -573,15 +566,6 @@ async def pass_cmd(interaction: discord.Interaction):
         return await no_game(interaction)
     uid = interaction.user.id
     await act(s, interaction, lambda g: g.pass_turn(uid), reply=hand_reply("⏭️ You passed.", uid))
-
-
-@pocho.command(name="call", description="Call Pocho! when you're on one card, or catch someone who didn't")
-async def call_cmd(interaction: discord.Interaction):
-    s = running_game(interaction)
-    if s is None:
-        return await no_game(interaction)
-    uid = interaction.user.id
-    await act(s, interaction, lambda g: g.call_pocho(uid), reply=hand_reply("🔔 Pocho!", uid))
 
 
 if __name__ == "__main__":
