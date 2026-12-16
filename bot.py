@@ -1,16 +1,19 @@
-"""Discord layer for the Ppocho bot. Game rules live in game.py.
+"""Discord layer for the Pocho bot. Game rules live in game.py, card pictures in cards.py.
 
 Environment variables:
   DISCORD_TOKEN  (required) your bot token
   GUILD_ID       (optional) a server ID, so slash commands appear there instantly
 """
 import asyncio
+import io
 import os
 from collections import Counter
+from typing import Optional
 
 import discord
 from discord import app_commands
 
+from cards import hand_png, table_png
 from game import (
     COLOR_EMOJI,
     COLOR_NAMES,
@@ -20,11 +23,14 @@ from game import (
     Card,
     Game,
     GameError,
+    build_deck,
     sort_key,
 )
 
 TOKEN = os.environ.get("DISCORD_TOKEN")
 GUILD_ID = os.environ.get("GUILD_ID")
+
+ALL_CARDS = set(build_deck())
 
 EMBED_COLORS = {
     "R": discord.Color.red(),
@@ -34,7 +40,7 @@ EMBED_COLORS = {
 }
 
 RULES_TEXT = (
-    "**Ppocho rules**\n"
+    "**Pocho rules**\n"
     "Match the top card by color or by number/symbol. Wilds can be played anytime.\n\n"
     "🚫 **Skip**: next player loses their turn.\n"
     "🔁 **Reverse**: flips direction (works like Skip with 2 players).\n"
@@ -43,9 +49,9 @@ RULES_TEXT = (
     "🌈 **Wild Draw 4**: choose the color, next player draws 4, unless they stack another "
     "Wild Draw 4. Draw penalties stack up.\n\n"
     "Can't play? **Draw** a card. If it fits you may play it, otherwise **Pass**.\n"
-    "When someone is down to one card, press **Ppocho!**. If it's you, you're safe. "
-    "If it's someone else, they draw 2.\n"
-    "First to empty their hand wins."
+    "First to empty their hand wins.\n\n"
+    "**Two ways to play:** use the buttons under the table, or the slash commands "
+    "`/pocho hand`, `/pocho play`, `/pocho draw` and `/pocho pass`."
 )
 
 
@@ -56,9 +62,9 @@ class Session:
         self.host = host_id
         self.channel_id = channel_id
         self.players = [host_id]
-        self.game: Game | None = None
-        self.message: discord.Message | None = None
-        self.view: discord.ui.View | None = None
+        self.game: Optional[Game] = None
+        self.message: Optional[discord.Message] = None
+        self.view: Optional[discord.ui.View] = None
         self.lock = asyncio.Lock()
 
 
@@ -66,15 +72,33 @@ sessions: dict[int, Session] = {}
 
 
 # ---------------------------------------------------------------------------
-# Embeds and text
+# Pictures, embeds and text
 # ---------------------------------------------------------------------------
+
+def _file(png: bytes, name: str) -> discord.File:
+    return discord.File(io.BytesIO(png), filename=name)
+
+
+def table_file(g: Game) -> discord.File:
+    return _file(table_png(g.top, g.color, g.pending), "table.png")
+
+
+def hand_file(g: Game, uid: int) -> discord.File:
+    cards = g.hand(uid)
+    playable = None
+    if g.winner is None and g.current == uid:
+        playable = {
+            c for c in cards if g.can_play(c) and (g.drawn is None or c == g.drawn)
+        }
+    return _file(hand_png(cards, playable), "hand.png")
+
 
 def lobby_embed(s: Session) -> discord.Embed:
     lines = "\n".join(
         f"• <@{p}>" + (" 👑" if p == s.host else "") for p in s.players
     )
     e = discord.Embed(
-        title="🃏 Ppocho lobby",
+        title="🃏 Pocho lobby",
         description=f"**Players ({len(s.players)}/{MAX_PLAYERS})**\n{lines}",
         color=discord.Color.blurple(),
     )
@@ -85,11 +109,11 @@ def lobby_embed(s: Session) -> discord.Embed:
 def table_embed(s: Session) -> discord.Embed:
     g = s.game
     e = discord.Embed(
-        title="🏆 Ppocho: game over" if g.winner else "🃏 Ppocho",
+        title="🏆 Pocho: game over" if g.winner else "🃏 Pocho",
         description=g.log,
         color=EMBED_COLORS[g.color],
     )
-    e.add_field(name="Top card", value=g.top.text)
+    e.set_image(url="attachment://table.png")
     e.add_field(name="Color", value=f"{COLOR_EMOJI[g.color]} {COLOR_NAMES[g.color]}")
     if not g.winner:
         arrow = "↻" if g.direction == 1 else "↺"
@@ -110,20 +134,47 @@ def table_embed(s: Session) -> discord.Embed:
 
 
 def hand_text(g: Game, uid: int) -> str:
-    cards = g.hand(uid)
-    text = (
-        f"**Your hand ({len(cards)}):**\n"
-        + "  ".join(c.text for c in cards)
-        + f"\n\nTop card: {g.top.text} • Color: {COLOR_EMOJI[g.color]} {COLOR_NAMES[g.color]}"
-    )
+    count = len(g.hands[uid])
+    text = f"**Your hand ({count} card{'s' if count != 1 else ''})**"
     if g.winner is None and g.current == uid:
         if g.drawn:
-            text += f"\n\n🟢 Your turn. You drew {g.drawn.text}: play it below or press **Pass**."
+            text += f"\n🟢 Your turn. You drew {g.drawn.text}: play it or press **Pass**."
         elif g.pending:
-            text += f"\n\n🟢 Your turn. Stack a draw card or press **Draw** (+{g.pending})."
+            text += f"\n🟢 Your turn. Stack a draw card or **Draw** (+{g.pending}). Dimmed cards can't be played."
         else:
-            text += "\n\n🟢 Your turn. Pick a card below or press **Draw**."
+            text += "\n🟢 Your turn. Dimmed cards can't be played. Pick a card below, use `/pocho play`, or **Draw**."
+    elif g.winner is None:
+        text += "\n⏳ Waiting for your turn."
     return text
+
+
+def hand_reply(prefix: str, uid: int):
+    """Builds (content, view) for the private message shown after an action."""
+
+    def build(g: Game):
+        return f"{prefix}\n\n{hand_text(g, uid)}", None
+
+    return build
+
+
+def private_send(g: Game, uid: int, content: str, view=None) -> dict:
+    kwargs = {"content": content, "file": hand_file(g, uid), "ephemeral": True}
+    if view is not None:
+        kwargs["view"] = view
+    return kwargs
+
+
+def private_edit(g: Game, uid: int, content: str, view=None) -> dict:
+    return {"content": content, "attachments": [hand_file(g, uid)], "view": view}
+
+
+async def send_hand(s: Session, interaction: discord.Interaction) -> None:
+    g = s.game
+    uid = interaction.user.id
+    if uid not in g.hands:
+        return await interaction.response.send_message("You're not in this game.", ephemeral=True)
+    view = HandView(s, uid) if (g.current == uid and g.winner is None) else None
+    await interaction.response.send_message(**private_send(g, uid, hand_text(g, uid), view))
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +185,11 @@ async def refresh(s: Session) -> None:
     g = s.game
     done = g.winner is not None
     try:
-        await s.message.edit(embed=table_embed(s), view=None if done else s.view)
+        await s.message.edit(
+            embed=table_embed(s),
+            attachments=[table_file(g)],
+            view=None if done else s.view,
+        )
     except discord.HTTPException:
         pass
     if done:
@@ -143,11 +198,14 @@ async def refresh(s: Session) -> None:
         sessions.pop(s.channel_id, None)
 
 
-async def act(s: Session, interaction: discord.Interaction, fn, reply=None) -> bool:
+async def act(s: Session, interaction: discord.Interaction, fn, reply=None, followup=False) -> bool:
     """Run a game action under the session lock, then update the table message.
 
-    `reply` (optional) is a function(game) -> kwargs used to edit the private
-    message the player clicked in. Without it, the click is just acknowledged.
+    `reply(game)` returns (content, view) for a private message to the player.
+      * slash command: sent as a private reply
+      * button on the public table with followup=True: sent as a private follow-up
+      * button inside a private message: that private message is edited
+      * button on the public table without reply: just acknowledged
     """
     async with s.lock:
         if sessions.get(s.channel_id) is not s or s.game is None:
@@ -158,8 +216,19 @@ async def act(s: Session, interaction: discord.Interaction, fn, reply=None) -> b
         except GameError as err:
             await interaction.response.send_message(f"❌ {err}", ephemeral=True)
             return False
-        if reply is not None:
-            await interaction.response.edit_message(**reply(s.game))
+
+        g = s.game
+        uid = interaction.user.id
+        if interaction.type is discord.InteractionType.application_command:
+            content, view = reply(g) if reply else ("✅ Done.", None)
+            await interaction.response.send_message(**private_send(g, uid, content, view))
+        elif followup and reply is not None:
+            await interaction.response.defer()
+            content, view = reply(g)
+            await interaction.followup.send(**private_send(g, uid, content, view))
+        elif reply is not None:
+            content, view = reply(g)
+            await interaction.response.edit_message(**private_edit(g, uid, content, view))
         else:
             await interaction.response.defer()
         await refresh(s)
@@ -218,7 +287,9 @@ class LobbyView(discord.ui.View):
         self.stop()
         s.view = TableView(s)
         s.message = interaction.message
-        await interaction.response.edit_message(embed=table_embed(s), view=s.view)
+        await interaction.response.edit_message(
+            embed=table_embed(s), attachments=[table_file(s.game)], view=s.view
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -232,30 +303,20 @@ class TableView(discord.ui.View):
 
     @discord.ui.button(label="My hand", emoji="🃏", style=discord.ButtonStyle.primary)
     async def my_hand(self, interaction: discord.Interaction, button: discord.ui.Button):
-        s = self.s
-        g = s.game
-        uid = interaction.user.id
-        if uid not in g.hands:
-            return await interaction.response.send_message("You're not in this game.", ephemeral=True)
-        kwargs = {"content": hand_text(g, uid), "ephemeral": True}
-        if g.current == uid and g.winner is None:
-            kwargs["view"] = HandView(s, uid)
-        await interaction.response.send_message(**kwargs)
+        await send_hand(self.s, interaction)
 
     @discord.ui.button(label="Draw", emoji="📥", style=discord.ButtonStyle.secondary)
     async def draw(self, interaction: discord.Interaction, button: discord.ui.Button):
         uid = interaction.user.id
-        await act(self.s, interaction, lambda g: g.draw(uid))
+        await act(
+            self.s, interaction, lambda g: g.draw(uid),
+            reply=hand_reply("📥 You drew.", uid), followup=True,
+        )
 
     @discord.ui.button(label="Pass", style=discord.ButtonStyle.secondary)
     async def pass_turn(self, interaction: discord.Interaction, button: discord.ui.Button):
         uid = interaction.user.id
         await act(self.s, interaction, lambda g: g.pass_turn(uid))
-
-    @discord.ui.button(label="Ppocho!", emoji="🔔", style=discord.ButtonStyle.danger)
-    async def pocho(self, interaction: discord.Interaction, button: discord.ui.Button):
-        uid = interaction.user.id
-        await act(self.s, interaction, lambda g: g.call_pocho(uid))
 
 
 class HandView(discord.ui.View):
@@ -296,9 +357,7 @@ class HandView(discord.ui.View):
         s = self.s
         uid = self.uid
         card = Card.from_code(code)
-
-        def reply(g: Game):
-            return {"content": f"✅ You played {card.text}.\n\n{hand_text(g, uid)}", "view": None}
+        reply = hand_reply(f"✅ You played {card.text}.", uid)
 
         if card.color is None:
             # Wild: validate first, then ask for a color.
@@ -329,14 +388,7 @@ class ColorView(discord.ui.View):
     def _make_callback(self, color: str):
         async def callback(interaction: discord.Interaction):
             uid, card = self.uid, self.card
-
-            def reply(g: Game):
-                return {
-                    "content": f"✅ You played {card.text} and chose {COLOR_NAMES[color]}.\n\n"
-                    + hand_text(g, uid),
-                    "view": None,
-                }
-
+            reply = hand_reply(f"✅ You played {card.text} and chose {COLOR_NAMES[color]}.", uid)
             await act(self.s, interaction, lambda g: g.play(uid, card, color), reply=reply)
 
         return callback
@@ -346,7 +398,7 @@ class ColorView(discord.ui.View):
 # Bot and slash commands
 # ---------------------------------------------------------------------------
 
-class PpochoBot(discord.Client):
+class PochoBot(discord.Client):
     def __init__(self):
         super().__init__(intents=discord.Intents.default())
         self.tree = app_commands.CommandTree(self)
@@ -363,14 +415,25 @@ class PpochoBot(discord.Client):
         print(f"Logged in as {self.user} ({self.user.id})")
 
 
-client = PpochoBot()
+client = PochoBot()
 pocho = app_commands.Group(
-    name="pocho", description="Play Ppocho, an Uno-style card game", guild_only=True
+    name="pocho", description="Play Pocho, an Uno-style card game", guild_only=True
 )
 client.tree.add_command(pocho)
 
 
-@pocho.command(name="start", description="Open a lobby for a new Ppocho game in this channel")
+def running_game(interaction: discord.Interaction) -> Optional[Session]:
+    s = sessions.get(interaction.channel_id)
+    return s if (s is not None and s.game is not None) else None
+
+
+async def no_game(interaction: discord.Interaction) -> None:
+    await interaction.response.send_message(
+        "No game is running in this channel. Start one with `/pocho start`.", ephemeral=True
+    )
+
+
+@pocho.command(name="start", description="Open a lobby for a new Pocho game in this channel")
 async def start_cmd(interaction: discord.Interaction):
     cid = interaction.channel_id
     if cid in sessions:
@@ -387,7 +450,8 @@ async def start_cmd(interaction: discord.Interaction):
     except discord.HTTPException:
         sessions.pop(cid, None)
         return await interaction.followup.send(
-            "I couldn't post in this channel. Give me Send Messages and Embed Links here.",
+            "I couldn't post in this channel. Give me Send Messages, Embed Links and "
+            "Attach Files here.",
             ephemeral=True,
         )
     await interaction.followup.send("Lobby created! 🎉", ephemeral=True)
@@ -398,7 +462,7 @@ async def end_cmd(interaction: discord.Interaction):
     s = sessions.get(interaction.channel_id)
     if s is None:
         return await interaction.response.send_message(
-            "There's no Ppocho lobby or game here.", ephemeral=True
+            "There's no Pocho lobby or game here.", ephemeral=True
         )
     if interaction.user.id != s.host and not interaction.permissions.manage_messages:
         return await interaction.response.send_message(
@@ -409,15 +473,99 @@ async def end_cmd(interaction: discord.Interaction):
         if s.view:
             s.view.stop()
         try:
-            await s.message.edit(content="🛑 Ppocho game ended.", embed=None, view=None)
+            await s.message.edit(content="🛑 Pocho game ended.", embed=None, attachments=[], view=None)
         except discord.HTTPException:
             pass
     await interaction.response.send_message("Ended.", ephemeral=True)
 
 
-@pocho.command(name="rules", description="Show the Ppocho rules")
+@pocho.command(name="rules", description="Show the Pocho rules")
 async def rules_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(RULES_TEXT, ephemeral=True)
+
+
+@pocho.command(name="hand", description="Show your cards (only you can see them)")
+async def hand_cmd(interaction: discord.Interaction):
+    s = running_game(interaction)
+    if s is None:
+        return await no_game(interaction)
+    await send_hand(s, interaction)
+
+
+def card_label(c: Card) -> str:
+    return f"{c.text} ({COLOR_NAMES[c.color] if c.color else 'Wild'})"
+
+
+@pocho.command(name="play", description="Play a card from your hand")
+@app_commands.describe(
+    card="Start typing to pick a card from your hand",
+    color="Color to choose (only for Wild cards)",
+)
+@app_commands.choices(
+    color=[app_commands.Choice(name=COLOR_NAMES[c], value=c) for c in COLORS]
+)
+async def play_cmd(interaction: discord.Interaction, card: str, color: Optional[str] = None):
+    s = running_game(interaction)
+    if s is None:
+        return await no_game(interaction)
+    try:
+        chosen = Card.from_code(card)
+    except IndexError:
+        chosen = None
+    if chosen not in ALL_CARDS:
+        return await interaction.response.send_message(
+            "❌ Pick a card from the list that appears as you type.", ephemeral=True
+        )
+    if chosen.color is None and color not in COLORS:
+        return await interaction.response.send_message(
+            "❌ Wild cards need a color. Fill in the `color` option too.", ephemeral=True
+        )
+    uid = interaction.user.id
+    await act(
+        s, interaction, lambda g: g.play(uid, chosen, color),
+        reply=hand_reply(f"✅ You played {chosen.text}.", uid),
+    )
+
+
+@play_cmd.autocomplete("card")
+async def play_card_autocomplete(interaction: discord.Interaction, current: str):
+    s = running_game(interaction)
+    if s is None:
+        return []
+    g = s.game
+    uid = interaction.user.id
+    if uid not in g.hands:
+        return []
+    mine = g.winner is None and g.current == uid
+    choices = []
+    for c in sorted(set(g.hands[uid]), key=sort_key):
+        ok = mine and g.can_play(c) and (g.drawn is None or c == g.drawn)
+        label = ("✅ " if ok else "▫️ ") + card_label(c)
+        if current.lower() in label.lower():
+            choices.append((not ok, len(choices), label, c))
+    choices.sort(key=lambda t: (t[0], t[1]))  # playable cards first
+    return [
+        app_commands.Choice(name=label[:100], value=c.code)
+        for _, _, label, c in choices[:25]
+    ]
+
+
+@pocho.command(name="draw", description="Draw a card (or take the draw penalty)")
+async def draw_cmd(interaction: discord.Interaction):
+    s = running_game(interaction)
+    if s is None:
+        return await no_game(interaction)
+    uid = interaction.user.id
+    await act(s, interaction, lambda g: g.draw(uid), reply=hand_reply("📥 You drew.", uid))
+
+
+@pocho.command(name="pass", description="Pass your turn after drawing a card you can't or won't play")
+async def pass_cmd(interaction: discord.Interaction):
+    s = running_game(interaction)
+    if s is None:
+        return await no_game(interaction)
+    uid = interaction.user.id
+    await act(s, interaction, lambda g: g.pass_turn(uid), reply=hand_reply("⏭️ You passed.", uid))
 
 
 if __name__ == "__main__":
