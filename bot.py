@@ -64,7 +64,8 @@ RULES_BASE = (
     "`/pocho hand`, `/pocho play` and `/pocho draw`."
 )
 
-PREFIX = "p"
+PREFIX = "P"  # typed as "P hand" (any capitalization) or ".hand"
+DOT = "."
 prefix_enabled = False  # set at startup, depending on the Message Content intent
 
 
@@ -74,7 +75,8 @@ def rules_text() -> str:
     return RULES_BASE + (
         f"\n\n**Prefix commands:** `{PREFIX} start`, `{PREFIX} hand` (sent to your DMs), "
         f"`{PREFIX} draw`, `{PREFIX} play red 5`, `{PREFIX} play blue skip`, "
-        f"`{PREFIX} play red +2`, `{PREFIX} play wild green`, `{PREFIX} end`."
+        f"`{PREFIX} play red +2`, `{PREFIX} play wild green`, `{PREFIX} end`.\n"
+        f"You can also use a dot instead, with no space: `{DOT}start`, `{DOT}play r2`, `{DOT}draw`."
     )
 
 
@@ -736,7 +738,9 @@ async def draw_cmd(interaction: discord.Interaction):
 # Prefix commands ("p draw", "p play red 5", ...). Needs the Message Content intent.
 # ---------------------------------------------------------------------------
 
-PREFIX_RE = re.compile(rf"^{re.escape(PREFIX)}\s+(\w+)\s*(.*)$", re.IGNORECASE | re.DOTALL)
+PREFIX_RE = re.compile(
+    rf"^(?:{re.escape(PREFIX)}\s+|{re.escape(DOT)}\s*)(\w+)\s*(.*)$", re.IGNORECASE | re.DOTALL
+)
 PREFIX_COMMANDS = {"start", "end", "rules", "help", "hand", "play", "draw"}
 OWNER_COMMANDS = {"owner", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick"}
 USER_TOKEN = re.compile(r"<@!?(\d+)>|(\d{15,25})")
@@ -746,7 +750,7 @@ class PrefixContext:
     """Lets a typed command reuse act(): it looks like a slash-command interaction.
 
     Errors are posted in the channel for a few seconds. The private reply that slash
-    commands show after a move is skipped, since players can type `p hand`.
+    commands show after a move is skipped, since players can type `P hand`.
     """
 
     type = discord.InteractionType.application_command
@@ -944,7 +948,7 @@ async def handle_prefix(message: discord.Message) -> bool:
             try:
                 card, color = parse_card(rest)
                 if card.color is None and color is None:
-                    raise GameError("Wild cards need a color, like `p play wild green`.")
+                    raise GameError("Wild cards need a color, like `P play wild green` or `.play wild green`.")
             except GameError as err:
                 await reply_temp(message, f"❌ {err}")
             else:
