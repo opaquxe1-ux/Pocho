@@ -48,10 +48,10 @@ RULES_TEXT = (
     "🌈 **Wild**: choose the next color.\n"
     "🌈 **Wild Draw 4**: choose the color, next player draws 4, unless they stack another "
     "Wild Draw 4. Draw penalties stack up.\n\n"
-    "Can't play? **Draw** a card. If it fits you may play it, otherwise **Pass**.\n"
+    "Can't play? **Draw** a card. Drawing ends your turn.\n"
     "First to empty their hand wins.\n\n"
     "**Two ways to play:** use the buttons under the table, or the slash commands "
-    "`/pocho hand`, `/pocho play`, `/pocho draw` and `/pocho pass`."
+    "`/pocho hand`, `/pocho play` and `/pocho draw`."
 )
 
 
@@ -88,7 +88,7 @@ def hand_file(g: Game, uid: int) -> discord.File:
     playable = None
     if g.winner is None and g.current == uid:
         playable = {
-            c for c in cards if g.can_play(c) and (g.drawn is None or c == g.drawn)
+            c for c in cards if g.can_play(c)
         }
     return _file(hand_png(cards, playable), "hand.png")
 
@@ -137,12 +137,10 @@ def hand_text(g: Game, uid: int) -> str:
     count = len(g.hands[uid])
     text = f"**Your hand ({count} card{'s' if count != 1 else ''})**"
     if g.winner is None and g.current == uid:
-        if g.drawn:
-            text += f"\n🟢 Your turn. You drew {g.drawn.text}: play it or press **Pass**."
-        elif g.pending:
+        if g.pending:
             text += f"\n🟢 Your turn. Stack a draw card or **Draw** (+{g.pending}). Dimmed cards can't be played."
         else:
-            text += "\n🟢 Your turn. Dimmed cards can't be played. Pick a card below, use `/pocho play`, or **Draw**."
+            text += "\n🟢 Your turn. Dimmed cards can't be played. Pick a card below, use `/pocho play`, or **Draw** (ends your turn)."
     elif g.winner is None:
         text += "\n⏳ Waiting for your turn."
     return text
@@ -182,19 +180,37 @@ async def send_hand(s: Session, interaction: discord.Interaction) -> None:
 # ---------------------------------------------------------------------------
 
 async def refresh(s: Session) -> None:
+    """Post a fresh table message at the bottom of the channel and remove the old one,
+    so nobody has to scroll up to find the game."""
     g = s.game
     done = g.winner is not None
+    old_message, old_view = s.message, s.view
+    new_view = None if done else TableView(s)
+    kwargs = {"embed": table_embed(s), "file": table_file(g)}
+    if new_view is not None:
+        kwargs["view"] = new_view
     try:
-        await s.message.edit(
-            embed=table_embed(s),
-            attachments=[table_file(g)],
-            view=None if done else s.view,
-        )
+        s.message = await old_message.channel.send(**kwargs)
+        s.view = new_view
+        if old_view:
+            old_view.stop()
+        try:
+            await old_message.delete()
+        except discord.HTTPException:
+            pass
     except discord.HTTPException:
-        pass
+        # Couldn't post a new message: fall back to updating the old one.
+        if new_view is not None:
+            new_view.stop()
+        try:
+            await old_message.edit(
+                embed=table_embed(s), attachments=[table_file(g)], view=None if done else old_view
+            )
+        except discord.HTTPException:
+            pass
+        if done and old_view:
+            old_view.stop()
     if done:
-        if s.view:
-            s.view.stop()
         sessions.pop(s.channel_id, None)
 
 
@@ -312,11 +328,6 @@ class TableView(discord.ui.View):
             self.s, interaction, lambda g: g.draw(uid),
             reply=hand_reply("📥 You drew.", uid), followup=True,
         )
-
-    @discord.ui.button(label="Pass", style=discord.ButtonStyle.secondary)
-    async def pass_turn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        uid = interaction.user.id
-        await act(self.s, interaction, lambda g: g.pass_turn(uid))
 
 
 class HandView(discord.ui.View):
@@ -539,7 +550,7 @@ async def play_card_autocomplete(interaction: discord.Interaction, current: str)
     mine = g.winner is None and g.current == uid
     choices = []
     for c in sorted(set(g.hands[uid]), key=sort_key):
-        ok = mine and g.can_play(c) and (g.drawn is None or c == g.drawn)
+        ok = mine and g.can_play(c)
         label = ("✅ " if ok else "▫️ ") + card_label(c)
         if current.lower() in label.lower():
             choices.append((not ok, len(choices), label, c))
@@ -557,15 +568,6 @@ async def draw_cmd(interaction: discord.Interaction):
         return await no_game(interaction)
     uid = interaction.user.id
     await act(s, interaction, lambda g: g.draw(uid), reply=hand_reply("📥 You drew.", uid))
-
-
-@pocho.command(name="pass", description="Pass your turn after drawing a card you can't or won't play")
-async def pass_cmd(interaction: discord.Interaction):
-    s = running_game(interaction)
-    if s is None:
-        return await no_game(interaction)
-    uid = interaction.user.id
-    await act(s, interaction, lambda g: g.pass_turn(uid), reply=hand_reply("⏭️ You passed.", uid))
 
 
 if __name__ == "__main__":
