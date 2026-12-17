@@ -897,7 +897,8 @@ async def handle_prefix(message: discord.Message) -> bool:
     uid = message.author.id
     if command in OWNER_COMMANDS:
         if uid != OWNER_ID:
-            return False  # not an owner: behave as if it isn't a command at all
+            await reply_temp(message, "hahahahaha loser")
+            return True
     elif command not in PREFIX_COMMANDS:
         return False
 
