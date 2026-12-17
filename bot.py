@@ -105,7 +105,8 @@ def rules_text() -> str:
     if not prefix_enabled:
         return RULES_BASE
     return RULES_BASE + (
-        f"\n\n**Prefix commands:** `{PREFIX} start`, `{PREFIX} hand` (sent to your DMs), "
+        f"\n\n**Prefix commands:** `{PREFIX} start` (opens a lobby; the host types it again to begin), "
+        f"`{PREFIX} join`, `{PREFIX} hand` (sent to your DMs), "
         f"`{PREFIX} draw`, `{PREFIX} leave`, `{PREFIX} rematch`, `{PREFIX} play red 5`, `{PREFIX} play blue skip`, "
         f"`{PREFIX} play red +2`, `{PREFIX} play wild green`, `{PREFIX} end`.\n"
         f"You can also use a dot instead, with no space: `{DOT}start`, `{DOT}play r2`, `{DOT}draw`."
@@ -246,7 +247,12 @@ def lobby_embed(s: Session) -> discord.Embed:
         description=f"**Players ({len(s.players)}/{MAX_PLAYERS})**\n{lines}",
         color=discord.Color.blurple(),
     )
-    e.set_footer(text=f"Press Join. The host presses Start (needs {MIN_PLAYERS}+ players).")
+    e.set_footer(
+        text=(
+            f"Join with the button or `{PREFIX} join`. The host starts with the button or by typing "
+            f"`{PREFIX} start` again (needs {MIN_PLAYERS}+ players)."
+        ).replace("`", "")
+    )
     return e
 
 
@@ -865,11 +871,26 @@ async def remove_everywhere(uid: int) -> int:
     return count
 
 
-@pocho.command(name="start", description="Open a lobby for a new Pocho game in this channel")
+@pocho.command(
+    name="start",
+    description="Open a lobby, or (as the host) start the game once 2 to 8 players have joined",
+)
 async def start_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
-    error = await open_lobby(interaction.channel, interaction.user.id)
-    await interaction.followup.send(error or "Lobby created! 🎉", ephemeral=True)
+    error, what = await start_or_open(interaction.channel, interaction.user.id)
+    if error:
+        text = error
+    elif what == "started":
+        text = "Game started!"
+    else:
+        text = "Lobby created! Others join with /pocho join. When 2 or more are in, run /pocho start again."
+    await interaction.followup.send(text, ephemeral=True)
+
+
+@pocho.command(name="join", description="Join the lobby in this channel")
+async def join_cmd(interaction: discord.Interaction):
+    error = await join_lobby(interaction.channel_id, interaction.user.id)
+    await interaction.response.send_message(error or "You joined the lobby!", ephemeral=True)
 
 
 @pocho.command(name="end", description="End the current lobby or game in this channel")
@@ -929,6 +950,92 @@ def history_text(guild_id: int) -> str:
         else:
             lines.append(f"<t:{g['end']}:R>: <@{g['winner']}> won against {others} other player{'s' if others != 1 else ''}")
     return "**Recent games**\n" + "\n".join(lines)
+
+
+async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
+    """Add `uid` to the lobby in this channel. Returns an error message, or None on success."""
+    s = sessions.get(channel_id)
+    if s is None:
+        return f"There's no lobby here. Open one with `{PREFIX} start`."
+    async with s.lock:
+        if sessions.get(channel_id) is not s:
+            return "That lobby was just closed."
+        if s.game is not None:
+            return "A game is already running here. Wait for it to finish, then join the next lobby."
+        if uid in s.players:
+            return "You're already in the lobby."
+        if len(s.players) >= MAX_PLAYERS:
+            return "The lobby is full."
+        s.players.append(uid)
+        try:
+            await s.message.edit(embed=lobby_embed(s))
+        except discord.HTTPException:
+            pass
+    return None
+
+
+async def start_game_from_command(s: Session, uid: int) -> Optional[str]:
+    """The host types start again: begin the game with everyone in the lobby.
+    Returns an error message, or None once the game has started."""
+    async with s.lock:
+        if sessions.get(s.channel_id) is not s:
+            return "That lobby was just closed."
+        if s.game is not None:
+            return "The game has already started."
+        if len(s.players) < MIN_PLAYERS:
+            return (
+                f"Need at least {MIN_PLAYERS} players. Others can join with "
+                f"`{PREFIX} join` or the Join button."
+            )
+        seats = list(s.players)
+        random.shuffle(seats)  # random first player and turn order
+        s.game = Game(seats)
+        s.start_players = list(seats)
+        s.started_at = time.time()
+        start_clock(s)
+        view = TableView(s)
+        first = s.game.current
+        try:
+            new_message = await s.message.channel.send(
+                content=f"<@{first}> you go first.",
+                embed=table_embed(s),
+                file=table_file(s.game),
+                view=view,
+                allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=first)]),
+            )
+        except discord.HTTPException:
+            cancel_clock(s)  # most likely missing Attach Files / Embed Links: keep the lobby usable
+            s.game = None
+            view.stop()
+            return (
+                "I couldn't post the game table. Give me **Attach Files** and **Embed Links** "
+                f"in this channel, then type `{PREFIX} start` again."
+            )
+        old_message, old_view = s.message, s.view
+        s.message, s.view = new_message, view
+        if old_view:
+            old_view.stop()
+        active.set(s.channel_id, new_message.id)
+        try:
+            await old_message.delete()
+        except discord.HTTPException:
+            pass
+    return None
+
+
+async def start_or_open(channel, uid: int) -> tuple[Optional[str], str]:
+    """`start`: opens a lobby, or (when typed again by the host) starts the game.
+    Returns (error, what_happened) where what_happened is "lobby" or "started"."""
+    s = sessions.get(channel.id)
+    if s is None:
+        return await open_lobby(channel, uid), "lobby"
+    if s.game is not None:
+        return "A game is already running in this channel.", ""
+    if uid not in (s.host, OWNER_ID):
+        if uid in s.players:
+            return f"Only the host (<@{s.host}>) can start the game.", ""
+        return f"There's already a lobby here. Type `{PREFIX} join` to join it.", ""
+    return await start_game_from_command(s, uid), "started"
 
 
 async def start_rematch(channel, uid: int) -> Optional[str]:
@@ -1085,7 +1192,7 @@ PREFIX_RE = re.compile(
 )
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "hand", "play", "draw", "commands", "leave", "rematch",
-    "stats", "leaderboard", "lb", "history",
+    "stats", "leaderboard", "lb", "history", "join",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -1175,7 +1282,9 @@ def parse_user(text: str) -> Optional[int]:
 def commands_text(uid: int) -> str:
     text = (
         f"**Commands** (start them with `{PREFIX}` or `{DOT}`, like `{PREFIX} draw` or `{DOT}draw`)\n"
-        f"`{PREFIX} start`: open a lobby in this channel\n"
+        f"`{PREFIX} start`: open a lobby in this channel. Once 2 to {MAX_PLAYERS} players have "
+        f"joined, the host types it again to begin\n"
+        f"`{PREFIX} join`: join the lobby\n"
         f"`{PREFIX} hand`: your cards, sent to your DMs\n"
         f"`{PREFIX} play red 5`: play a card (`{PREFIX} play blue skip`, `{PREFIX} play red +2`, "
         f"`{PREFIX} play wild green`)\n"
@@ -1187,7 +1296,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX} end`: end the game (host or moderator)\n"
         f"`{PREFIX} rules`: show the rules\n"
         f"`{PREFIX} commands`: show this list\n"
-        "Slash commands: `/pocho start`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
+        "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
         "`/pocho leave`, `/pocho rematch`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
@@ -1536,9 +1645,22 @@ async def handle_prefix(message: discord.Message) -> bool:
     elif command in ("rules", "help"):
         await send_public(message, rules_text())
     elif command == "start":
-        error = await open_lobby(message.channel, uid)
+        error, what = await start_or_open(message.channel, uid)
         if error:
             await reply_temp(message, error)
+        elif what == "lobby":
+            await reply_temp(
+                message,
+                f"Lobby opened! Others type `{PREFIX} join`. When 2 to {MAX_PLAYERS} are in, "
+                f"the host types `{PREFIX} start` again.",
+            )
+    elif command == "join":
+        error = await join_lobby(cid, uid)
+        s = sessions.get(cid)
+        await reply_temp(
+            message,
+            error or f"You joined the lobby ({len(s.players)}/{MAX_PLAYERS}).",
+        )
     elif command == "end":
         target = int(rest) if (uid == OWNER_ID and rest.isdigit()) else cid
         s = sessions.get(target)
