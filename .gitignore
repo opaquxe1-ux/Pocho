@@ -1,6 +1,7 @@
-__pycache__/
 *.pyc
 .env
-blocklist.json
-roles.json
+__pycache__/
 active_games.json
+blocklist.json
+game_history.jsonl
+roles.json

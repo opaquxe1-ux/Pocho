@@ -6,6 +6,7 @@ Environment variables:
   OWNER_ID       (optional) Discord user ID with owner powers (default: the built-in owner)
   STATUS_TEXT    (optional) the bot's "Playing ..." status (default: Pocho | p rules)
   TURN_SECONDS   (optional) seconds a player has to move before auto-draw (default 120, 0 = off)
+  HISTORY_FILE   (optional) where finished games are logged (default game_history.jsonl)
   ACTIVE_FILE    (optional) where live games are remembered for the restart notice
   ROLES_FILE     (optional) where the emoji and tester roles are saved (default roles.json)
   BLOCKLIST_FILE (optional) where bans and the blacklist are saved (default blocklist.json)
@@ -23,6 +24,7 @@ import discord
 from discord import app_commands
 
 from cards import table_png
+from history import GameHistory
 from persist import ActiveStore
 from moderation import Blocklist, Roles, format_duration, parse_duration
 from game import (
@@ -47,6 +49,7 @@ OWNER_ID = int(os.environ.get("OWNER_ID", "1535614224850624554"))
 blocklist = Blocklist(os.environ.get("BLOCKLIST_FILE", "blocklist.json"))
 TURN_SECONDS = int(os.environ.get("TURN_SECONDS", "120"))
 MAX_IDLE = 2  # missed turns in a row before a player is removed
+history = GameHistory(os.environ.get("HISTORY_FILE", "game_history.jsonl"))
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(os.environ.get("ROLES_FILE", "roles.json"))
 
@@ -189,6 +192,9 @@ class Session:
         self.view: Optional[discord.ui.View] = None
         self.lock = asyncio.Lock()
         self.where = ""  # "Server #channel", for the owner's game list
+        self.guild_id = 0
+        self.start_players: list[int] = []  # everyone who started the game (leavers included)
+        self.started_at = 0.0
         self.timer: Optional[asyncio.Task] = None
         self.deadline = 0.0  # unix time the current player runs out of time
         self.turn_no = 0
@@ -386,6 +392,7 @@ async def refresh(s: Session) -> None:
     if done:
         cancel_clock(s)
         last_games[s.channel_id] = list(g.players)
+        history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at)
         new_view = RematchView(s.channel_id)
     else:
         start_clock(s)  # sets the deadline shown on the table
@@ -519,6 +526,8 @@ class LobbyView(GuardedView):
         seats = list(s.players)
         random.shuffle(seats)  # random first player and turn order
         s.game = Game(seats)
+        s.start_players = list(seats)
+        s.started_at = time.time()
         s.message = interaction.message
         start_clock(s)
         table_view = TableView(s)
@@ -745,6 +754,7 @@ async def open_lobby(channel, user_id: int, players: Optional[list[int]] = None)
     if players:
         s.players = list(players)[:MAX_PLAYERS]
     guild = getattr(channel, "guild", None)
+    s.guild_id = getattr(guild, "id", 0)
     s.where = f"{getattr(guild, 'name', '?')} #{getattr(channel, 'name', cid)}"
     sessions[cid] = s
     try:
@@ -765,6 +775,8 @@ async def end_session(s: Session) -> None:
         sessions.pop(s.channel_id, None)
         active.remove(s.channel_id)
         cancel_clock(s)
+        if s.game is not None and s.game.winner is None:
+            history.record(s.guild_id, s.channel_id, s.start_players, None, s.started_at)
         if s.view:
             s.view.stop()
         try:
@@ -841,6 +853,45 @@ async def end_cmd(interaction: discord.Interaction):
     await interaction.response.send_message("Ended.", ephemeral=True)
 
 
+def stats_text(guild_id: int, uid: int) -> str:
+    st = history.stats(guild_id, uid)
+    if not st["games"]:
+        return f"<@{uid}> hasn't finished a game here yet."
+    last = st["last"]
+    result = "won" if last["winner"] == uid else "lost"
+    return (
+        f"**Stats for <@{uid}>**\n"
+        f"Games: {st['games']}, wins: {st['wins']}, win rate: {st['rate']}%\n"
+        f"Last game: {result} <t:{last['end']}:R>"
+    )
+
+
+def leaderboard_text(guild_id: int) -> str:
+    rows = history.leaderboard(guild_id)
+    if not rows:
+        return "No finished games here yet. Play one!"
+    lines = [
+        f"{n}. <@{uid}>: {wins} win{'s' if wins != 1 else ''} in {games} game{'s' if games != 1 else ''}"
+        f" ({round(100 * wins / games)}%)"
+        for n, (uid, wins, games) in enumerate(rows, 1)
+    ]
+    return "**Pocho leaderboard**\n" + "\n".join(lines)
+
+
+def history_text(guild_id: int) -> str:
+    games = history.recent(guild_id)
+    if not games:
+        return "No games have been played here yet."
+    lines = []
+    for g in games:
+        others = len(g["players"]) - 1
+        if g["winner"] is None:
+            lines.append(f"<t:{g['end']}:R>: ended without a winner ({len(g['players'])} players)")
+        else:
+            lines.append(f"<t:{g['end']}:R>: <@{g['winner']}> won against {others} other player{'s' if others != 1 else ''}")
+    return "**Recent games**\n" + "\n".join(lines)
+
+
 async def start_rematch(channel, uid: int) -> Optional[str]:
     """Open a lobby with the players of the last finished game. Returns an error or None."""
     players = last_games.get(channel.id)
@@ -878,6 +929,32 @@ async def rematch_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     error = await start_rematch(interaction.channel, interaction.user.id)
     await interaction.followup.send(error or "Rematch lobby opened!", ephemeral=True)
+
+
+NO_PINGS = discord.AllowedMentions.none()
+
+
+@pocho.command(name="stats", description="Win stats for you or another player")
+@app_commands.describe(user="Whose stats (default: you)")
+async def stats_cmd(interaction: discord.Interaction, user: Optional[discord.User] = None):
+    target = user.id if user else interaction.user.id
+    await interaction.response.send_message(
+        stats_text(interaction.guild_id, target), allowed_mentions=NO_PINGS
+    )
+
+
+@pocho.command(name="leaderboard", description="Top players in this server")
+async def leaderboard_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        leaderboard_text(interaction.guild_id), allowed_mentions=NO_PINGS
+    )
+
+
+@pocho.command(name="history", description="The last games played in this server")
+async def history_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        history_text(interaction.guild_id), allowed_mentions=NO_PINGS
+    )
 
 
 @pocho.command(name="rules", description="Show the Pocho rules")
@@ -969,6 +1046,7 @@ PREFIX_RE = re.compile(
 )
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "hand", "play", "draw", "commands", "leave", "rematch",
+    "stats", "leaderboard", "lb", "history",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -1036,12 +1114,14 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX} play wild green`)\n"
         f"`{PREFIX} draw`: draw a card (ends your turn)\n"
         f"`{PREFIX} leave`: leave the lobby or game\n"
+        f"`{PREFIX} stats` (or `{PREFIX} stats @user`), `{PREFIX} leaderboard` (`{PREFIX} lb`), "
+        f"`{PREFIX} history`: wins, top players, recent games\n"
         f"`{PREFIX} rematch`: after a game, open a lobby with the same players\n"
         f"`{PREFIX} end`: end the game (host or moderator)\n"
         f"`{PREFIX} rules`: show the rules\n"
         f"`{PREFIX} commands`: show this list\n"
         "Slash commands: `/pocho start`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
-        "`/pocho leave`, `/pocho rematch`, `/pocho rules`, `/pocho end`."
+        "`/pocho leave`, `/pocho rematch`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -1266,6 +1346,16 @@ async def handle_prefix(message: discord.Message) -> bool:
         await handle_owner(message, command, rest)
     elif command == "commands":
         await reply_temp(message, commands_text(uid))
+    elif command in ("stats", "leaderboard", "lb", "history"):
+        gid = getattr(message.guild, "id", 0)
+        if command == "stats":
+            target = parse_user(rest.split()[0]) if rest.split() else uid
+            text = stats_text(gid, target) if target else "❌ Say who: a mention or a user ID, or leave it empty for yourself."
+        elif command == "history":
+            text = history_text(gid)
+        else:
+            text = leaderboard_text(gid)
+        await reply_temp(message, text)
     elif command == "leave":
         error = await leave_channel_game(cid, uid)
         await reply_temp(message, error or "You left the game.")
