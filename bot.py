@@ -6,6 +6,9 @@ Environment variables:
   OWNER_ID       (optional) Discord user ID with owner powers (default: the built-in owner)
   STATUS_TEXT    (optional) the bot's "Playing ..." status (default: Pocho | p rules)
   TURN_SECONDS   (optional) seconds a player has to move before auto-draw (default 120, 0 = off)
+  BACKUP_REPO    (optional) private GitHub repo for backups, like yourname/pocho-backup
+  BACKUP_TOKEN   (optional) fine-grained token with Contents read+write on that repo
+  BACKUP_MINUTES (optional) how often to back up changed files (default 10)
   HISTORY_FILE   (optional) where finished games are logged (default game_history.jsonl)
   ACTIVE_FILE    (optional) where live games are remembered for the restart notice
   ROLES_FILE     (optional) where the emoji and tester roles are saved (default roles.json)
@@ -24,6 +27,7 @@ import discord
 from discord import app_commands
 
 from cards import table_png
+from backup import Backup, BackupError
 from history import GameHistory
 from persist import ActiveStore
 from moderation import Blocklist, Roles, format_duration, parse_duration
@@ -46,12 +50,27 @@ TOKEN = os.environ.get("DISCORD_TOKEN")
 GUILD_ID = os.environ.get("GUILD_ID")
 STATUS_TEXT = os.environ.get("STATUS_TEXT", "Pocho | p rules")
 OWNER_ID = int(os.environ.get("OWNER_ID", "1535614224850624554"))
-blocklist = Blocklist(os.environ.get("BLOCKLIST_FILE", "blocklist.json"))
+BLOCKLIST_PATH = os.environ.get("BLOCKLIST_FILE", "blocklist.json")
+ROLES_PATH = os.environ.get("ROLES_FILE", "roles.json")
+HISTORY_PATH = os.environ.get("HISTORY_FILE", "game_history.jsonl")
+BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
+backup = Backup(
+    os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH],
+)
+if backup.enabled:  # bring back files the host lost, before they are read below
+    try:
+        restored = backup.restore_missing()
+        if restored:
+            print("Restored from backup:", ", ".join(restored))
+    except Exception as err:  # never stop the bot from starting
+        print("Backup restore failed:", type(err).__name__)
+blocklist = Blocklist(BLOCKLIST_PATH)
 TURN_SECONDS = int(os.environ.get("TURN_SECONDS", "120"))
 MAX_IDLE = 2  # missed turns in a row before a player is removed
-history = GameHistory(os.environ.get("HISTORY_FILE", "game_history.jsonl"))
+history = GameHistory(HISTORY_PATH)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
-roles = Roles(os.environ.get("ROLES_FILE", "roles.json"))
+roles = Roles(ROLES_PATH)
 
 ALL_CARDS = set(build_deck())
 
@@ -683,6 +702,10 @@ class PochoBot(discord.Client):
         if not self._restart_notice_done:
             self._restart_notice_done = True
             await notify_restart(self)
+            if backup.enabled:
+                asyncio.create_task(backup_loop())
+            else:
+                print("Backups are off (set BACKUP_REPO and BACKUP_TOKEN to turn them on).")
         await self.change_presence(
             status=discord.Status.online, activity=discord.Game(name=STATUS_TEXT)
         )
@@ -696,6 +719,20 @@ class PochoBot(discord.Client):
 pocho = app_commands.Group(
     name="pocho", description="Play Pocho, an Uno-style card game", guild_only=True
 )
+
+
+async def backup_loop() -> None:
+    """Every few minutes, upload any data file that changed."""
+    while True:
+        try:
+            names = await asyncio.to_thread(backup.backup_sync)
+            if names:
+                print("Backed up:", ", ".join(names))
+        except BackupError as err:
+            print("Backup failed:", err)
+        except Exception as err:
+            print("Backup failed:", type(err).__name__)
+        await asyncio.sleep(max(BACKUP_MINUTES, 1) * 60)
 
 
 async def notify_restart(client: discord.Client) -> None:
@@ -1050,7 +1087,7 @@ PREFIX_COMMANDS = {
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
-    "delemoji", "give", "take", "make", "unmake",
+    "delemoji", "give", "take", "make", "unmake", "backup",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -1146,6 +1183,7 @@ OWNER_HELP = (
     f"`{PREFIX} emojis`: list the bot's emojis, `{PREFIX} delemoji name` removes one\n"
     f"`{PREFIX} give @user emojis`: let them add emojis (`{PREFIX} take @user emojis` removes it)\n"
     f"`{PREFIX} make @user tester`: give them the TESTER badge (`{PREFIX} unmake @user tester` removes it)\n"
+    f"`{PREFIX} backup`: back up the bans, roles and game history to GitHub right now\n"
     f"`{PREFIX} commands`: the normal commands, `{PREFIX} oc` or `{PREFIX} owner commands`: this list\n"
     "You can use a mention or a plain user ID everywhere."
 )
@@ -1236,6 +1274,13 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             state = f"{len(s.game.players)} playing" if s.game else f"lobby, {len(s.players)} joined"
             lines.append(f"`{s.channel_id}` {s.where or 'unknown'}: {state}")
         return await say(short_list(lines) if lines else "No games or lobbies are running.", 30)
+
+    if command == "backup":
+        try:
+            names = await asyncio.to_thread(backup.backup_sync, True)
+        except BackupError as err:
+            return await say(f"❌ {err}")
+        return await say(f"✅ Backed up: {', '.join(names) if names else 'nothing to back up yet'}.")
 
     if command in ("addemoji", "emojis", "delemoji"):
         return await handle_emoji(message, command, tokens, say)
