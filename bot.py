@@ -14,11 +14,12 @@ from typing import Optional
 import discord
 from discord import app_commands
 
-from cards import hand_png, table_png
+from cards import table_png
 from game import (
     COLOR_EMOJI,
     COLOR_NAMES,
     COLORS,
+    KIND_LABELS,
     MAX_PLAYERS,
     MIN_PLAYERS,
     Card,
@@ -98,16 +99,6 @@ def table_file(g: Game) -> discord.File:
     return _file(table_png(g.top, g.color, g.pending), "table.png")
 
 
-def hand_file(g: Game, uid: int) -> discord.File:
-    cards = g.hand(uid)
-    playable = None
-    if g.winner is None and g.current == uid:
-        playable = {
-            c for c in cards if g.can_play(c)
-        }
-    return _file(hand_png(cards, playable), "hand.png")
-
-
 def lobby_embed(s: Session) -> discord.Embed:
     lines = "\n".join(
         f"• <@{p}>" + (" 👑" if p == s.host else "") for p in s.players
@@ -148,16 +139,37 @@ def table_embed(s: Session) -> discord.Embed:
     return e
 
 
+def card_names(cards) -> str:
+    """Cards as text, grouped by color: "Red: 5, 9, Skip, Draw 2 ×2"."""
+    counts = Counter(cards)
+    lines = []
+    for color in COLORS + [None]:
+        group = sorted((c for c in counts if c.color == color), key=sort_key)
+        if not group:
+            continue
+        names = ", ".join(
+            KIND_LABELS.get(c.kind, c.kind) + (f" ×{counts[c]}" if counts[c] > 1 else "")
+            for c in group
+        )
+        title = f"**{COLOR_NAMES[color]}:**" if color else "**Wild:**"
+        lines.append(f"{title} {names}")
+    return "\n".join(lines) or "(no cards)"
+
+
 def hand_text(g: Game, uid: int) -> str:
-    count = len(g.hands[uid])
-    text = f"**Your hand ({count} card{'s' if count != 1 else ''})**"
+    cards = g.hand(uid)
+    count = len(cards)
+    text = f"**Your hand ({count} card{'s' if count != 1 else ''})**\n{card_names(cards)}"
     if g.winner is None and g.current == uid:
+        playable = [c for c in sorted(set(cards), key=sort_key) if g.can_play(c)]
+        names = ", ".join(c.name for c in playable) or "none, so you'll have to Draw"
+        text += f"\n\n**Your turn.** Playable now: {names}"
         if g.pending:
-            text += f"\n🟢 Your turn. Stack a draw card or **Draw** (+{g.pending}). Dimmed cards can't be played."
+            text += f"\nA +{g.pending} penalty is active: stack a draw card or **Draw**."
         else:
-            text += "\n🟢 Your turn. Dimmed cards can't be played. Pick a card below, use `/pocho play`, or **Draw** (ends your turn)."
+            text += "\nPick a card below, use `/pocho play`, or **Draw** (ends your turn)."
     elif g.winner is None:
-        text += "\n⏳ Waiting for your turn."
+        text += "\n\nWaiting for your turn."
     return text
 
 
@@ -171,14 +183,14 @@ def hand_reply(prefix: str, uid: int):
 
 
 def private_send(g: Game, uid: int, content: str, view=None) -> dict:
-    kwargs = {"content": content, "file": hand_file(g, uid), "ephemeral": True}
+    kwargs = {"content": content, "ephemeral": True}
     if view is not None:
         kwargs["view"] = view
     return kwargs
 
 
 def private_edit(g: Game, uid: int, content: str, view=None) -> dict:
-    return {"content": content, "attachments": [hand_file(g, uid)], "view": view}
+    return {"content": content, "view": view}
 
 
 async def send_hand(s: Session, interaction: discord.Interaction) -> None:
@@ -250,8 +262,10 @@ async def act(s: Session, interaction: discord.Interaction, fn, reply=None, foll
 
         g = s.game
         uid = interaction.user.id
-        if interaction.type is discord.InteractionType.application_command:
-            content, view = reply(g) if reply else ("✅ Done.", None)
+        if isinstance(interaction, PrefixContext):
+            pass  # typed command: the reposted table is the only feedback
+        elif interaction.type is discord.InteractionType.application_command:
+            content, view = reply(g) if reply else ("Done.", None)
             await interaction.response.send_message(**private_send(g, uid, content, view))
         elif followup and reply is not None:
             await interaction.response.defer()
@@ -378,15 +392,15 @@ class HandView(discord.ui.View):
                 continue
             options = []
             for c in cards:
-                label = c.text + (f"  ×{counts[c]}" if counts[c] > 1 else "")
+                label = c.name + (f"  ×{counts[c]}" if counts[c] > 1 else "")
                 options.append(
                     discord.SelectOption(
                         label=label,
                         value=c.code,
-                        description="✅ playable" if g.can_play(c) else None,
+                        description="Playable" if g.can_play(c) else None,
                     )
                 )
-            name = f"{COLOR_EMOJI[color]} {COLOR_NAMES[color]}" if color else "🌈 Wild"
+            name = COLOR_NAMES[color] if color else "Wild"
             select = discord.ui.Select(placeholder=f"{name} cards", options=options)
             select.callback = self._make_callback(select)
             self.add_item(select)
@@ -401,7 +415,7 @@ class HandView(discord.ui.View):
         s = self.s
         uid = self.uid
         card = Card.from_code(code)
-        reply = hand_reply(f"✅ You played {card.text}.", uid)
+        reply = hand_reply(f"You played {card.name}.", uid)
 
         if card.color is None:
             # Wild: validate first, then ask for a color.
@@ -410,7 +424,7 @@ class HandView(discord.ui.View):
             except GameError as err:
                 return await interaction.response.send_message(f"❌ {err}", ephemeral=True)
             return await interaction.response.edit_message(
-                content=f"Pick a color for your {card.text}:",
+                content=f"Pick a color for your {card.name}:",
                 view=ColorView(s, uid, card),
             )
         await act(s, interaction, lambda g: g.play(uid, card), reply=reply)
@@ -424,7 +438,7 @@ class ColorView(discord.ui.View):
         self.card = card
         for color in COLORS:
             button = discord.ui.Button(
-                label=COLOR_NAMES[color], emoji=COLOR_EMOJI[color], style=discord.ButtonStyle.secondary
+                label=COLOR_NAMES[color], style=discord.ButtonStyle.secondary
             )
             button.callback = self._make_callback(color)
             self.add_item(button)
@@ -432,7 +446,7 @@ class ColorView(discord.ui.View):
     def _make_callback(self, color: str):
         async def callback(interaction: discord.Interaction):
             uid, card = self.uid, self.card
-            reply = hand_reply(f"✅ You played {card.text} and chose {COLOR_NAMES[color]}.", uid)
+            reply = hand_reply(f"You played {card.name} and chose {COLOR_NAMES[color]}.", uid)
             await act(self.s, interaction, lambda g: g.play(uid, card, color), reply=reply)
 
         return callback
@@ -588,7 +602,7 @@ async def play_cmd(interaction: discord.Interaction, card: str, color: Optional[
     uid = interaction.user.id
     await act(
         s, interaction, lambda g: g.play(uid, chosen, color),
-        reply=hand_reply(f"✅ You played {chosen.text}.", uid),
+        reply=hand_reply(f"You played {chosen.name}.", uid),
     )
 
 
@@ -635,8 +649,8 @@ PREFIX_COMMANDS = {"start", "end", "rules", "help", "hand", "play", "draw"}
 class PrefixContext:
     """Lets a typed command reuse act(): it looks like a slash-command interaction.
 
-    Errors are posted in the channel for a few seconds. The private hand picture that
-    slash commands show after a move is skipped, since players can type `p hand`.
+    Errors are posted in the channel for a few seconds. The private reply that slash
+    commands show after a move is skipped, since players can type `p hand`.
     """
 
     type = discord.InteractionType.application_command
@@ -647,9 +661,7 @@ class PrefixContext:
         self.channel_id = message.channel.id
         self.response = self
 
-    async def send_message(self, content=None, *, file=None, **kwargs):
-        if file is not None:
-            return
+    async def send_message(self, content=None, **kwargs):
         await reply_temp(self.message, content or "")
 
 
@@ -721,7 +733,7 @@ async def prefix_hand(message: discord.Message, s: Session) -> None:
     if uid not in g.hands:
         return await reply_temp(message, "❌ You're not in this game.")
     try:
-        await message.author.send(content=hand_text(g, uid), file=hand_file(g, uid))
+        await message.author.send(hand_text(g, uid))
     except discord.HTTPException:
         return await reply_temp(
             message,

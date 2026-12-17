@@ -58,6 +58,12 @@ class Card:
         emoji = COLOR_EMOJI[self.color] if self.color else "🌈"
         return f"{emoji} {label}"
 
+    @property
+    def name(self) -> str:
+        """Plain text name, no emoji: "Red 5", "Blue Skip", "Wild Draw 4"."""
+        label = KIND_LABELS.get(self.kind, self.kind)
+        return f"{COLOR_NAMES[self.color]} {label}" if self.color else label
+
 
 def sort_key(card: Card):
     color_index = COLORS.index(card.color) if card.color else len(COLORS)

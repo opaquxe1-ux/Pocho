@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import io
 from functools import lru_cache
-from math import ceil
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -24,10 +23,6 @@ FILL = {
 DARK = (28, 28, 34)
 WHITE = (255, 255, 255)
 QUADRANTS = [("R", 180, 270), ("Y", 270, 360), ("G", 0, 90), ("B", 90, 180)]
-
-CARDS_PER_ROW = 6
-GAP = 10
-PAD = 8
 
 
 @lru_cache(maxsize=None)
@@ -131,51 +126,19 @@ def _png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def _dim(img: Image.Image) -> Image.Image:
-    shade = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    shade.paste((0, 0, 0, 150), (0, 0), img.getchannel("A"))
-    return Image.alpha_composite(img, shade)
-
-
-def hand_png(cards: list[Card], playable: set[Card] | None = None) -> bytes:
-    """A picture of a hand. Cards not in `playable` are dimmed (if `playable` is given)."""
-    n = max(len(cards), 1)
-    cols = min(n, CARDS_PER_ROW)
-    rows = ceil(n / CARDS_PER_ROW)
-    width = PAD * 2 + cols * W + (cols - 1) * GAP
-    height = PAD * 2 + rows * H + (rows - 1) * GAP
-    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    for i, card in enumerate(cards):
-        row, col = divmod(i, CARDS_PER_ROW)
-        pic = card_image(card.code)
-        if playable is not None and card not in playable:
-            pic = _dim(pic)
-        img.alpha_composite(pic, (PAD + col * (W + GAP), PAD + row * (H + GAP)))
-    return _png(img)
-
-
 def table_png(top: Card, color: str, pending: int = 0) -> bytes:
-    """Banner with the draw pile and the top card, ringed in the current color."""
-    bw, bh = 520, 260
+    """Banner with just the top card, ringed in the current color."""
+    bw, bh = 260, 260
     cw, ch = 150, 225
     img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((0, 0, bw - 1, bh - 1), radius=28, fill=(30, 87, 58))
-    y = (bh - ch) // 2
-
-    pile_x = 80
-    back = _back(cw)
-    for k in (2, 1, 0):
-        img.alpha_composite(back, (pile_x - k * 5, y - k * 3))
-
-    top_x = 285
-    d.rounded_rectangle(
-        (top_x - 9, y - 9, top_x + cw + 8, y + ch + 8), radius=24, fill=FILL[color]
-    )
-    img.alpha_composite(card_image(top.code, cw), (top_x, y))
+    x, y = (bw - cw) // 2, (bh - ch) // 2
+    d.rounded_rectangle((x - 9, y - 9, x + cw + 8, y + ch + 8), radius=24, fill=FILL[color])
+    img.alpha_composite(card_image(top.code, cw), (x, y))
 
     if pending:
-        bx, by = pile_x + cw - 8, y + 18
+        bx, by = x + cw - 6, y + 20
         d.ellipse((bx - 32, by - 32, bx + 32, by + 32), fill=(200, 30, 30), outline=WHITE, width=4)
         _text(d, (bx, by), f"+{pending}", 30, WHITE)
     return _png(img)
