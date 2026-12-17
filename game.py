@@ -8,7 +8,7 @@ House rules implemented:
     If you can't (or don't want to) stack, you draw the whole pile and lose your turn.
   * Reverse acts like Skip with 2 players.
   * Wild Draw 4 can be played at any time (no challenges).
-  * No playable card: draw one. If it is playable you may play it, otherwise pass.
+  * No playable card: draw one card. Drawing ends your turn automatically.
   * First player to empty their hand wins the round.
 """
 from __future__ import annotations
@@ -103,7 +103,6 @@ class Game:
         self.direction = 1
         self.pending = 0  # draw penalty waiting for the current player
         self.pending_kind: str | None = None  # "+2" or "+4"
-        self.drawn: Card | None = None  # card just drawn that may still be played
         self.winner: int | None = None
         self.log = f"Game started! First card: {card.text}."
 
@@ -166,10 +165,6 @@ class Game:
         self._check_turn(player)
         if card not in self.hands[player]:
             raise GameError("You don't have that card.")
-        if self.drawn is not None and card != self.drawn:
-            raise GameError(
-                f"After drawing you can only play the card you drew ({self.drawn.text}), or pass."
-            )
         if not self.can_play(card):
             if self.pending:
                 raise GameError(
@@ -188,7 +183,6 @@ class Game:
         hand = self.hands[player]
         hand.remove(card)
         self.discard.append(card)
-        self.drawn = None
         self.color = card.color or color
 
         me = f"<@{player}>"
@@ -224,9 +218,8 @@ class Game:
         self.turn = self._advance(steps)
 
     def draw(self, player: int) -> None:
+        """Draw one card (or take the whole draw penalty). Drawing ends your turn."""
         self._check_turn(player)
-        if self.drawn is not None:
-            raise GameError("You already drew. Play that card or pass.")
         me = f"<@{player}>"
 
         if self.pending:
@@ -239,23 +232,9 @@ class Game:
             return
 
         cards = self._take(1)
-        if not cards:
-            self.log = f"{me} tried to draw but the deck is empty. Turn passes."
-            self.turn = self._advance(1)
-            return
-        card = cards[0]
-        self.hands[player].append(card)
-        if self.can_play(card):
-            self.drawn = card
-            self.log = f"{me} drew a card. They may play it or pass."
+        if cards:
+            self.hands[player].extend(cards)
+            self.log = f"{me} drew a card. Turn passes."
         else:
-            self.log = f"{me} drew a card and can't play it. Turn passes."
-            self.turn = self._advance(1)
-
-    def pass_turn(self, player: int) -> None:
-        self._check_turn(player)
-        if self.drawn is None:
-            raise GameError("You can only pass after drawing a card.")
-        self.drawn = None
-        self.log = f"<@{player}> passed."
+            self.log = f"{me} tried to draw but the deck is empty. Turn passes."
         self.turn = self._advance(1)
