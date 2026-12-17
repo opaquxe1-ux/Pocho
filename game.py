@@ -281,7 +281,7 @@ KIND_WORDS = {
 }
 KIND_WORDS.update({str(n): str(n) for n in range(10)})
 
-PLAY_HELP = "Try `p play red 5`, `p play blue skip`, `p play red +2` or `p play wild green`."
+PLAY_HELP = "Try `P play red 5`, `.play blue skip`, `.play red +2` or `.play wild green`."
 
 
 def parse_card(text: str) -> tuple[Card, str | None]:
