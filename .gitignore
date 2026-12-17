@@ -3,3 +3,4 @@ __pycache__/
 .env
 blocklist.json
 roles.json
+active_games.json

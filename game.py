@@ -245,9 +245,9 @@ class Game:
             self.log = f"{me} tried to draw but the deck is empty. Turn passes."
         self.turn = self._advance(1)
 
-    def remove_player(self, player: int) -> None:
-        """Take a player out mid-game (owner kick or ban). Their cards go to the bottom of
-        the deck. If only one player is left, that player wins."""
+    def remove_player(self, player: int, why: str = "was removed from the game.") -> None:
+        """Take a player out mid-game (leave, idle, owner kick or ban). Their cards go to the
+        bottom of the deck. If only one player is left, that player wins."""
         if player not in self.hands:
             raise GameError("That player isn't in this game.")
         idx = self.players.index(player)
@@ -258,13 +258,16 @@ class Game:
             self.turn = 0
             self.pending = 0
             self.pending_kind = None
-            self.log = f"<@{player}> was removed. <@{self.winner}> wins!"
+            self.log = f"<@{player}> {why} <@{self.winner}> wins!"
             return
         if idx < self.turn:
             self.turn -= 1
         elif idx == self.turn:
+            # The leaver was up (and facing any draw penalty); the next player starts clean.
+            self.pending = 0
+            self.pending_kind = None
             self.turn = (idx - 1) % len(self.players) if self.direction == -1 else idx % len(self.players)
-        self.log = f"<@{player}> was removed from the game."
+        self.log = f"<@{player}> {why}"
 
 
 # ---- typing cards as text (for prefix commands like "p play red 5") -------
