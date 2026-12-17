@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import io
 from functools import lru_cache
-from math import ceil
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -24,10 +23,6 @@ FILL = {
 DARK = (28, 28, 34)
 WHITE = (255, 255, 255)
 QUADRANTS = [("R", 180, 270), ("Y", 270, 360), ("G", 0, 90), ("B", 90, 180)]
-
-CARDS_PER_ROW = 6
-GAP = 10
-PAD = 8
 
 
 @lru_cache(maxsize=None)
@@ -129,29 +124,6 @@ def _png(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
-
-
-def _dim(img: Image.Image) -> Image.Image:
-    shade = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    shade.paste((0, 0, 0, 150), (0, 0), img.getchannel("A"))
-    return Image.alpha_composite(img, shade)
-
-
-def hand_png(cards: list[Card], playable: set[Card] | None = None) -> bytes:
-    """A picture of a hand. Cards not in `playable` are dimmed (if `playable` is given)."""
-    n = max(len(cards), 1)
-    cols = min(n, CARDS_PER_ROW)
-    rows = ceil(n / CARDS_PER_ROW)
-    width = PAD * 2 + cols * W + (cols - 1) * GAP
-    height = PAD * 2 + rows * H + (rows - 1) * GAP
-    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    for i, card in enumerate(cards):
-        row, col = divmod(i, CARDS_PER_ROW)
-        pic = card_image(card.code)
-        if playable is not None and card not in playable:
-            pic = _dim(pic)
-        img.alpha_composite(pic, (PAD + col * (W + GAP), PAD + row * (H + GAP)))
-    return _png(img)
 
 
 def table_png(top: Card, color: str, pending: int = 0) -> bytes:
