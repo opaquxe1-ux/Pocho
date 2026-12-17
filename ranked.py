@@ -16,29 +16,55 @@ RANKED_POCHO_PENALTY = 4  # cards: topped up from the deck and from the other pl
 DONATE_SECONDS = 20  # how long the other players have to give a card or keep it
 
 # ---- ratings ----------------------------------------------------------------
-START_ELO = 1000
-K_TOTAL = 40.0  # what the winner gains in total from an evenly matched game
-LEAVE_PENALTY = 20  # extra Elo lost for leaving a game, or being removed for idling
+START_ELO = 0
+DIVISION_SIZE = 100  # Elo per division (Copper 5 is 0-99, Copper 4 is 100-199, ...)
+WIN_START = 110  # Elo for a win at the very bottom
+WIN_MIN = 20  # the least a win can ever give
+LOSS_MAX = 15  # the most a loss can cost
+LEAVE_LOSS = 15  # leaving (or being removed for idling) costs this much, the maximum
 
-# (name, lowest Elo). Champion is numbered: Champion #1 is the highest rated.
-RANKS = [
-    ("Copper", 0),
-    ("Bronze", 1100),
-    ("Silver", 1250),
-    ("Gold", 1400),
-    ("Platinum", 1550),
-    ("Emerald", 1700),
-    ("Diamond", 1850),
-    ("Champion", 2000),
+# Tiers from lowest to highest and how many divisions each has (5 is the lowest division, 1 the
+# highest). Champion comes after Diamond 1 and is numbered: Champion #1 is the highest rated.
+TIERS = [
+    ("Copper", 5), ("Bronze", 5), ("Silver", 5), ("Gold", 5), ("Platinum", 5), ("Emerald", 5),
+    ("Diamond", 3),
 ]
+DIVISIONS: list[tuple[str, int]] = []  # ("Copper 5", 0), ("Copper 4", 100), ...
+RANKS: list[tuple[str, int]] = []  # (tier name, lowest Elo): ("Copper", 0), ("Bronze", 500), ...
+_low = START_ELO
+for _name, _count in TIERS:
+    RANKS.append((_name, _low))
+    for _i in range(_count):
+        DIVISIONS.append((f"{_name} {_count - _i}", _low))
+        _low += DIVISION_SIZE
+CHAMPION_ELO = _low  # 3300
+RANKS.append(("Champion", CHAMPION_ELO))
 
 
 def tier_for(elo: int) -> str:
-    name = RANKS[0][0]
-    for rank, low in RANKS:
+    """"Gold 3", or "Champion" from CHAMPION_ELO up."""
+    if elo >= CHAMPION_ELO:
+        return "Champion"
+    label = DIVISIONS[0][0]
+    for name, low in DIVISIONS:
         if elo >= low:
-            name = rank
-    return name
+            label = name
+    return label
+
+
+def win_gain(elo: int, wins: int, games: int) -> int:
+    """Elo for a win: 110 at the bottom, falling towards 20 at Champion. A better win rate keeps
+    it higher for longer, a poor one lowers it faster."""
+    progress = min(max(elo, 0), CHAMPION_ELO) / CHAMPION_ELO
+    base = WIN_START - (WIN_START - WIN_MIN) * progress
+    rate = (wins + 2) / (games + 4)  # starts at 50% and moves with real results
+    return max(WIN_MIN, min(WIN_START, round(base * (0.8 + 0.4 * rate))))
+
+
+def loss_cost(elo: int) -> int:
+    """Elo lost for a loss: smaller near the bottom, 15 at the top."""
+    progress = min(max(elo, 0), CHAMPION_ELO) / CHAMPION_ELO
+    return min(LOSS_MAX, max(1, round(LOSS_MAX * (0.5 + 0.5 * progress))))
 
 
 class Ratings:
@@ -82,8 +108,7 @@ class Ratings:
 
     def champions(self) -> list[int]:
         """User IDs of everyone at Champion level, best first."""
-        low = RANKS[-1][1]
-        rows = [(e["elo"], int(uid)) for uid, e in self.data.items() if e["elo"] >= low]
+        rows = [(e["elo"], int(uid)) for uid, e in self.data.items() if e["elo"] >= CHAMPION_ELO]
         rows.sort(key=lambda r: (-r[0], r[1]))
         return [uid for _elo, uid in rows]
 
@@ -101,7 +126,10 @@ class Ratings:
         return tier
 
     def leaderboard(self, limit: int = 10) -> list[tuple[int, int]]:
-        rows = [(int(uid), int(e["elo"])) for uid, e in self.data.items() if e.get("games", 0) > 0]
+        rows = [
+            (int(uid), int(e["elo"])) for uid, e in self.data.items()
+            if e.get("games", 0) > 0 or e["elo"] != START_ELO
+        ]
         rows.sort(key=lambda r: (-r[1], r[0]))
         return rows[:limit]
 
@@ -113,38 +141,35 @@ class Ratings:
         self.data[str(int(uid))] = e
         self._save()
 
+    def add_elo(self, uid: int, amount: int) -> int:
+        """Owner tool: add (or remove, with a negative amount) Elo. Returns the new Elo."""
+        self.set_elo(uid, self.elo(uid) + int(amount))
+        return self.elo(uid)
+
     def apply_game(self, players: list[int], winner: int, leavers: set[int]) -> dict[int, tuple[int, int]]:
         """Rate a finished ranked game. `players` is everyone who started it (leavers included).
         Returns {user: (old_elo, new_elo)}."""
         players = [int(p) for p in players]
         winner = int(winner)
-        old = {p: self.elo(p) for p in players}
-        losers = [p for p in players if p != winner]
-        delta = {p: 0.0 for p in players}
-        if losers:
-            k = K_TOTAL / len(losers)
-            for loser in losers:
-                expected_winner = 1 / (1 + 10 ** ((old[loser] - old[winner]) / 400))
-                shift = k * (1 - expected_winner)
-                delta[winner] += shift
-                delta[loser] -= shift
+        before = {p: self._entry(p) for p in players}
         result: dict[int, tuple[int, int]] = {}
         for p in players:
-            change = round(delta[p])
+            e = dict(before[p])
+            old = int(e["elo"])
             if p == winner:
-                change = max(1, change)
+                change = win_gain(old, int(e.get("wins", 0)), int(e.get("games", 0)))
+            elif p in leavers:
+                change = -LEAVE_LOSS
             else:
-                change = min(-1, change)
-                if p in leavers:
-                    change -= LEAVE_PENALTY
-            new = max(0, old[p] + change)
-            e = self._entry(p)
+                change = -loss_cost(old)
+            new = max(0, old + change)
             e["elo"] = new
             e["peak"] = max(int(e.get("peak", START_ELO)), new)
             e["games"] = int(e.get("games", 0)) + 1
-            e["wins" if p == winner else "losses"] = int(e.get("wins" if p == winner else "losses", 0)) + 1
+            key = "wins" if p == winner else "losses"
+            e[key] = int(e.get(key, 0)) + 1
             self.data[str(p)] = e
-            result[p] = (old[p], new)
+            result[p] = (old, new)
         self._save()
         return result
 
