@@ -70,8 +70,8 @@ def sort_key(card: Card):
     return (color_index, KIND_ORDER.index(card.kind))
 
 
-def build_deck() -> list[Card]:
-    """Standard 108-card Uno deck."""
+def build_deck(decks: int = 1) -> list[Card]:
+    """Standard 108-card Uno deck (or several of them)."""
     deck: list[Card] = []
     for color in COLORS:
         deck.append(Card(color, "0"))
@@ -81,20 +81,28 @@ def build_deck() -> list[Card]:
             deck += [Card(color, kind)] * 2
     deck += [Card(None, "wild")] * 4
     deck += [Card(None, "+4")] * 4
-    return deck
+    return deck * max(1, decks)
 
 
 class Game:
-    def __init__(self, players: list[int], rng: random.Random | None = None):
+    def __init__(
+        self,
+        players: list[int],
+        rng: random.Random | None = None,
+        decks: int = 1,
+        hand_size: int = HAND_SIZE,
+        strict_finish: bool = False,
+    ):
         if not MIN_PLAYERS <= len(players) <= MAX_PLAYERS:
             raise GameError(f"Pocho needs {MIN_PLAYERS} to {MAX_PLAYERS} players.")
         self.rng = rng or random.Random()
         self.players = list(players)
 
-        self.deck = build_deck()
+        self.strict_finish = strict_finish  # can't win by playing a +2 or +4
+        self.deck = build_deck(decks)
         self.rng.shuffle(self.deck)
         self.discard: list[Card] = []
-        self.hands = {p: [self.deck.pop() for _ in range(HAND_SIZE)] for p in self.players}
+        self.hands = {p: [self.deck.pop() for _ in range(hand_size)] for p in self.players}
 
         # The starting card is always a number card (put anything else at the bottom).
         while True:
@@ -132,7 +140,16 @@ class Game:
             return card.kind == "+4"
         return False
 
-    def can_play(self, card: Card) -> bool:
+    def finishes_with_draw_card(self, card: Card, player: int | None) -> bool:
+        """Strict finish: a +2 or +4 can't be your last card."""
+        return bool(
+            self.strict_finish and player in self.hands and len(self.hands[player]) == 1
+            and card.kind in ("+2", "+4")
+        )
+
+    def can_play(self, card: Card, player: int | None = None) -> bool:
+        if self.finishes_with_draw_card(card, player):
+            return False
         if self.pending:
             return self.can_stack(card)
         if card.color is None:
@@ -171,6 +188,10 @@ class Game:
         self._check_turn(player)
         if card not in self.hands[player]:
             raise GameError("You don't have that card.")
+        if self.finishes_with_draw_card(card, player):
+            raise GameError(
+                "You can't win with a +2 or +4. Draw instead, or wait to play a different last card."
+            )
         if not self.can_play(card):
             if self.pending:
                 raise GameError(
@@ -252,6 +273,17 @@ class Game:
         cards = self._take(n)
         self.hands[player].extend(cards)
         return len(cards)
+
+    def give_card(self, giver: int, taker: int, card: Card) -> None:
+        """Move one card from one player's hand to another's (ranked missed-Pocho penalty)."""
+        if giver not in self.hands or taker not in self.hands:
+            raise GameError("That player isn't in this game.")
+        if len(self.hands[giver]) <= 1:
+            raise GameError("You can't give away your last card.")
+        if card not in self.hands[giver]:
+            raise GameError("You don't have that card.")
+        self.hands[giver].remove(card)
+        self.hands[taker].append(card)
 
     def remove_player(self, player: int, why: str = "was removed from the game.") -> None:
         """Take a player out mid-game (leave, idle, owner kick or ban). Their cards go to the

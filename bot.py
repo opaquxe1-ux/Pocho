@@ -9,6 +9,7 @@ Environment variables:
   BACKUP_REPO    (optional) private GitHub repo for backups, like yourname/pocho-backup
   BACKUP_TOKEN   (optional) fine-grained token with Contents read+write on that repo
   BACKUP_MINUTES (optional) how often to back up changed files (default 10)
+  RATINGS_FILE   (optional) where ranked Elo is saved (default ratings.json)
   HISTORY_FILE   (optional) where finished games are logged (default game_history.jsonl)
   POCHO_SECONDS  (optional) seconds a player has to say Pocho at one card left (default 30)
   ACTIVE_FILE    (optional) where live games are remembered for the restart notice
@@ -31,6 +32,11 @@ from cards import table_png
 from backup import Backup, BackupError
 from history import GameHistory
 from persist import ActiveStore
+from ranked import (
+    DONATE_SECONDS, RANKED_DECKS, RANKED_HAND_SIZE, RANKED_MAX_PLAYERS, RANKED_MIN_PLAYERS,
+    RANKED_POCHO_PENALTY, RANKED_POCHO_SECONDS, RANKED_TURN_SECONDS, RANKS, RATING_NAME,
+    START_ELO, Ratings, penalty_split, tier_for,
+)
 from moderation import Blocklist, Roles, format_duration, parse_duration
 from game import (
     COLOR_EMOJI,
@@ -54,10 +60,11 @@ OWNER_ID = int(os.environ.get("OWNER_ID", "1535614224850624554"))
 BLOCKLIST_PATH = os.environ.get("BLOCKLIST_FILE", "blocklist.json")
 ROLES_PATH = os.environ.get("ROLES_FILE", "roles.json")
 HISTORY_PATH = os.environ.get("HISTORY_FILE", "game_history.jsonl")
+RATINGS_PATH = os.environ.get("RATINGS_FILE", "ratings.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -72,6 +79,7 @@ POCHO_SECONDS = int(os.environ.get("POCHO_SECONDS", "30"))  # time to say Pocho 
 POCHO_WORD = re.compile(r"\W*pocho\W*", re.IGNORECASE)
 MAX_IDLE = 2  # missed turns in a row before a player is removed
 history = GameHistory(HISTORY_PATH)
+ratings = Ratings(RATINGS_PATH)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
 
@@ -142,6 +150,16 @@ def rules_embed() -> discord.Embed:
             f"**{POCHO_SECONDS} seconds** to say **Pocho** in the channel. Just typing `pocho` is "
             f"enough (`{PREFIX} pocho` works too). The game keeps going meanwhile. Forget, and you "
             f"draw **2 cards**. The host switches it on or off in the lobby, before the game starts."
+        ),
+        inline=False,
+    )
+    e.add_field(
+        name=f"Ranked ({RATING_NAME} and ranks)",
+        value=(
+            f"Open one with `{PREFIX} ranked` or `/pocho ranked`. The rules are fixed:\n"
+            + RANKED_RULES_TEXT
+            + f"\nRanks: " + ", ".join(name for name, _low in RANKS) + f". See yours with `{PREFIX} rank`, "
+            f"the top players with `{PREFIX} rlb`."
         ),
         inline=False,
     )
@@ -265,10 +283,43 @@ class Session:
         self.deadline = 0.0  # unix time the current player runs out of time
         self.turn_no = 0
         self.idle: dict[int, int] = {}  # consecutive missed turns per player
+        self.ranked = False  # ranked lobbies and games have fixed rules
+        self.excused: set[int] = set()  # removed by the owner: no Elo change
+        self.donation: Optional["Donation"] = None  # a missed-Pocho card donation in progress
+        self.rating_result: dict[int, tuple[int, int]] = {}  # user -> (old Elo, new Elo)
+
+    @property
+    def max_players(self) -> int:
+        return RANKED_MAX_PLAYERS if self.ranked else MAX_PLAYERS
+
+    @property
+    def turn_seconds(self) -> int:
+        return RANKED_TURN_SECONDS if self.ranked else TURN_SECONDS
+
+    @property
+    def call_seconds(self) -> int:
+        return RANKED_POCHO_SECONDS if self.ranked else POCHO_SECONDS
+
+
+class Donation:
+    """Ranked missed-Pocho penalty: the other players may each give one card, or keep theirs."""
+
+    def __init__(self, offender: int, donors: list[int], deck_cards: int):
+        self.offender = offender
+        self.pending: set[int] = set(donors)
+        self.donors = list(donors)
+        self.deck_cards = deck_cards  # already taken from the deck
+        self.declined = 0  # cards the offender takes from the deck instead
+        self.given: list[int] = []
+        self.deadline = time.time() + DONATE_SECONDS
+        self.task: Optional[asyncio.Task] = None
+        self.message: Optional[discord.Message] = None
+        self.view: Optional[discord.ui.View] = None
 
 
 sessions: dict[int, Session] = {}
 last_call_rule: dict[int, bool] = {}  # channel -> last game's call setting, kept for rematches
+last_ranked: dict[int, bool] = {}  # channel -> was the last game ranked
 last_games: dict[int, list[int]] = {}  # channel -> players of the last finished game
 bot_client: Optional[discord.Client] = None
 
@@ -285,17 +336,35 @@ def table_file(g: Game) -> discord.File:
     return _file(table_png(g.top, g.color, g.pending), "table.png")
 
 
+RANKED_RULES_TEXT = (
+    f"• {RANKED_DECKS} decks, {RANKED_HAND_SIZE} cards each, random first player\n"
+    f"• {RANKED_TURN_SECONDS}s per turn. Idle twice in a row and you're removed and lose {RATING_NAME}\n"
+    f"• Pocho call is always on, and you have {RANKED_POCHO_SECONDS}s. A miss costs "
+    f"{RANKED_POCHO_PENALTY} cards: some from the deck, the rest asked from the other players, "
+    f"who can each say no\n"
+    f"• You can't win by playing a +2 or +4\n"
+    f"• Leaving mid-game counts as a loss and costs {RATING_NAME}\n"
+    f"• {RANKED_MIN_PLAYERS} to {RANKED_MAX_PLAYERS} players. These rules can't be changed"
+)
+
+
 def lobby_embed(s: Session) -> discord.Embed:
     lines = "\n".join(
-        f"• <@{p}>" + (f" {emo('pocho_crown', '👑')}" if p == s.host else "") for p in s.players
+        f"• <@{p}>" + (f" {emo('pocho_crown', '👑')}" if p == s.host else "")
+        + (f" ({ratings.rank_name(p)}, {ratings.elo(p)})" if s.ranked else "")
+        for p in s.players
     )
-    e = discord.Embed(
-        title=f"{emo('pocho_title', '🃏')} Pocho lobby",
-        description=(
-            f"**Players ({len(s.players)}/{MAX_PLAYERS})**\n{lines}\n\n"
+    if s.ranked:
+        text = f"**Players ({len(s.players)}/{s.max_players})**\n{lines}\n\n**Ranked rules**\n{RANKED_RULES_TEXT}"
+    else:
+        text = (
+            f"**Players ({len(s.players)}/{s.max_players})**\n{lines}\n\n"
             f"**Pocho call:** {'on' if s.call_rule else 'off'}"
-        ),
-        color=discord.Color.blurple(),
+        )
+    e = discord.Embed(
+        title=f"{emo('pocho_title', '🃏')} Pocho " + ("ranked lobby" if s.ranked else "lobby"),
+        description=text,
+        color=discord.Color.gold() if s.ranked else discord.Color.blurple(),
     )
     e.set_footer(
         text=(
@@ -312,7 +381,7 @@ def table_embed(s: Session) -> discord.Embed:
         title=(
             f"{emo('pocho_trophy', '🏆')} Pocho: game over"
             if g.winner
-            else f"{emo('pocho_title', '🃏')} Pocho"
+            else f"{emo('pocho_title', '🃏')} Pocho" + (" (ranked)" if s.ranked else "")
         ),
         description=g.log,
         color=EMBED_COLORS[g.color],
@@ -328,19 +397,40 @@ def table_embed(s: Session) -> discord.Embed:
         count = len(g.hands[p])
         rows.append(f"{marker} <@{p}>: {count} card{'s' if count != 1 else ''}")
     e.add_field(name="Players", value="\n".join(rows), inline=False)
+    if s.donation is not None and not g.winner:
+        d = s.donation
+        e.add_field(
+            name="⏸ Paused",
+            value=(
+                f"<@{d.offender}> missed Pocho. Waiting for "
+                + ", ".join(f"<@{p}>" for p in sorted(d.pending))
+                + f" to give a card or keep theirs (<t:{int(d.deadline)}:R>)."
+            ),
+            inline=False,
+        )
     if s.deadline and not g.winner:
         e.add_field(name="Time", value=f"Auto-draw <t:{int(s.deadline)}:R>")
     if s.call_pending and not g.winner:
         e.add_field(
             name="Say Pocho!",
             value="\n".join(
-                f"<@{uid}> has one card left. Type `pocho` before <t:{int(dl)}:R> or draw 2."
+                f"<@{uid}> has one card left. Type `pocho` before <t:{int(dl)}:R> or draw "
+                f"{RANKED_POCHO_PENALTY if s.ranked else 2}."
                 for uid, (dl, _task) in s.call_pending.items()
             ),
             inline=False,
         )
-    if s.call_rule and not g.winner and POCHO_SECONDS > 0:
-        e.set_footer(text=f"Down to one card? Say Pocho within {POCHO_SECONDS} seconds.")
+    if s.call_rule and not g.winner and s.call_seconds > 0:
+        e.set_footer(text=f"Down to one card? Say Pocho within {s.call_seconds} seconds.")
+    if g.winner and s.rating_result:
+        rows = []
+        for uid, (old, new) in sorted(s.rating_result.items(), key=lambda kv: -kv[1][1]):
+            diff = new - old
+            before, after = tier_for(old), ratings.rank_name(uid, None)
+            move = f" {before} → {after}" if tier_for(old) != tier_for(new) else f" {after}"
+            left = " (left)" if uid not in g.players else ""
+            rows.append(f"<@{uid}>:{move}, {new} {RATING_NAME} ({'+' if diff >= 0 else ''}{diff}){left}")
+        e.add_field(name="Ranked results", value="\n".join(rows), inline=False)
     if g.pending and not g.winner:
         e.add_field(
             name=f"{emo('pocho_warning', '⚠️')} Draw penalty",
@@ -372,7 +462,7 @@ def hand_text(g: Game, uid: int) -> str:
     count = len(cards)
     text = f"**Your hand ({count} card{'s' if count != 1 else ''})**\n{card_names(cards)}"
     if g.winner is None and g.current == uid:
-        playable = [c for c in sorted(set(cards), key=sort_key) if g.can_play(c)]
+        playable = [c for c in sorted(set(cards), key=sort_key) if g.can_play(c, uid)]
         names = ", ".join(c.name for c in playable) or "none, so you'll have to Draw"
         text += f"\n\n**Your turn.** Playable now: {names}"
         if g.pending:
@@ -427,10 +517,10 @@ def cancel_clock(s: Session) -> None:
 def start_clock(s: Session) -> None:
     """(Re)start the turn timer for whoever is up now."""
     cancel_clock(s)
-    if TURN_SECONDS <= 0 or s.game is None or s.game.winner is not None:
+    if s.turn_seconds <= 0 or s.game is None or s.game.winner is not None or s.donation is not None:
         return
     s.turn_no += 1
-    s.deadline = time.time() + TURN_SECONDS
+    s.deadline = time.time() + s.turn_seconds
     s.timer = asyncio.create_task(turn_clock(s, s.turn_no))
 
 
@@ -449,7 +539,7 @@ def sync_calls(s: Session, actor: Optional[int] = None) -> None:
     """Keep the "say Pocho" timers in step with the game. Call after every change to hands.
     `actor` is the player who just played: reaching one card starts their 30 seconds."""
     g = s.game
-    if g is None or g.winner is not None or not s.call_rule or POCHO_SECONDS <= 0:
+    if g is None or g.winner is not None or not s.call_rule or s.call_seconds <= 0:
         cancel_calls(s)
         return
     for uid in list(s.call_pending):
@@ -457,7 +547,7 @@ def sync_calls(s: Session, actor: Optional[int] = None) -> None:
             cancel_call(s, uid)
     if actor in g.hands and len(g.hands[actor]) == 1 and actor not in s.call_pending:
         s.call_pending[actor] = (
-            time.time() + POCHO_SECONDS,
+            time.time() + s.call_seconds,
             asyncio.create_task(pocho_clock(s, actor)),
         )
 
@@ -480,7 +570,7 @@ async def announce(s: Session, text: str, ping: Optional[int] = None) -> None:
 async def pocho_clock(s: Session, uid: int) -> None:
     """Runs alongside the game. If the player still has one card and never said Pocho: +2."""
     try:
-        await asyncio.sleep(POCHO_SECONDS)
+        await asyncio.sleep(s.call_seconds)
     except asyncio.CancelledError:
         return
     async with s.lock:
@@ -493,7 +583,10 @@ async def pocho_clock(s: Session, uid: int) -> None:
         ):
             return
         s.call_pending.pop(uid, None)
-        drawn = g.penalize(uid, 2)
+        if s.ranked and s.donation is None:
+            await ranked_penalty(s, uid)
+            return
+        drawn = g.penalize(uid, RANKED_POCHO_PENALTY if s.ranked else 2)
         await edit_table(s)
         await announce(
             s, f"<@{uid}> didn't say **Pocho** in time and draws {drawn} cards!", ping=uid
@@ -514,14 +607,184 @@ async def call_pocho(channel_id: int, uid: int) -> bool:
     return True
 
 
+async def ranked_penalty(s: Session, uid: int) -> None:
+    """Ranked missed Pocho (called with the session lock held): 4 cards, part from the deck and
+    part asked from the other players, who can each say no."""
+    g = s.game
+    others = [p for p in g.players if p != uid]
+    deck_n, donor_n = penalty_split(len(others))
+    asked = [p for p in others[:donor_n] if len(g.hands[p]) > 1]  # nobody gives away their last card
+    deck_n += donor_n - len(asked)
+    g.penalize(uid, deck_n)
+    if not asked:
+        await edit_table(s)
+        return await announce(
+            s, f"<@{uid}> didn't say **Pocho** in time and draws {deck_n} cards!", ping=uid
+        )
+    cancel_clock(s)  # the game is paused until the other players answer
+    d = Donation(uid, asked, deck_n)
+    s.donation = d
+    d.view = DonateView(s, d)
+    text = (
+        f"<@{uid}> didn't say **Pocho** in time! They draw {deck_n} card{'s' if deck_n != 1 else ''} "
+        f"from the deck.\n"
+        + ", ".join(f"<@{p}>" for p in asked)
+        + f": you can each give them **one card of your choice**, or keep your cards and they "
+        f"draw from the deck instead. You have {DONATE_SECONDS} seconds. The game is paused."
+    )
+    try:
+        d.message = await s.message.channel.send(
+            text, view=d.view,
+            allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=p) for p in [uid] + asked]),
+        )
+    except discord.HTTPException:
+        s.donation = None
+        g.penalize(uid, len(asked))  # couldn't ask anyone: all from the deck
+        await edit_table(s)
+        return
+    d.task = asyncio.create_task(donation_timeout(s, d))
+    await edit_table(s)
+
+
+async def donation_timeout(s: Session, d: Donation) -> None:
+    try:
+        await asyncio.sleep(DONATE_SECONDS)
+    except asyncio.CancelledError:
+        return
+    async with s.lock:
+        if s.donation is not d:
+            return
+        d.declined += len(d.pending)
+        d.pending.clear()
+        await finish_donation(s, d, True)
+
+
+async def finish_donation(s: Session, d: Donation, do_refresh: bool) -> None:
+    """Everyone has answered (or time ran out). Called with the lock held."""
+    if s.donation is not d:
+        return
+    s.donation = None
+    if d.task is not None and d.task is not asyncio.current_task():
+        d.task.cancel()
+    g = s.game
+    if g is not None and d.offender in g.hands and d.declined:
+        g.penalize(d.offender, d.declined)
+    deck_total = d.deck_cards + d.declined
+    text = f"<@{d.offender}> missed **Pocho** and draws {deck_total} card{'s' if deck_total != 1 else ''} from the deck"
+    if d.given:
+        text += " plus a card from " + ", ".join(f"<@{p}>" for p in d.given)
+    text += "."
+    await close_donation_message(d, text)
+    if do_refresh and g is not None and g.winner is None:
+        sync_calls(s)
+        await refresh(s)
+
+
+async def close_donation_message(d: Donation, text: str) -> None:
+    if d.view is not None:
+        d.view.stop()
+    if d.message is not None:
+        try:
+            await d.message.edit(content=text, view=None, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
+
+
+async def cancel_donation(s: Session, text: str = "The card donation was cancelled.") -> None:
+    d = s.donation
+    if d is None:
+        return
+    s.donation = None
+    if d.task is not None and d.task is not asyncio.current_task():
+        d.task.cancel()
+    await close_donation_message(d, text)
+
+
+async def donation_player_left(s: Session, uid: int) -> None:
+    """A player was removed while a donation was open (called with the lock held)."""
+    d = s.donation
+    if d is None:
+        return
+    if s.game.winner is not None or uid == d.offender:
+        return await cancel_donation(s)
+    if uid in d.pending:
+        d.pending.discard(uid)
+        d.declined += 1
+        if not d.pending:
+            await finish_donation(s, d, False)  # the caller refreshes the table
+
+
+async def donor_answer(s: Session, d: Donation, uid: int, card: Optional[Card]) -> str:
+    async with s.lock:
+        if s.donation is not d or uid not in d.pending:
+            return "This isn't waiting on you."
+        if card is not None:
+            try:
+                s.game.give_card(uid, d.offender, card)
+            except GameError as err:
+                return f"❌ {err}"
+            d.given.append(uid)
+            text = f"You gave {card.name} to <@{d.offender}>."
+        else:
+            d.declined += 1
+            text = "You kept your cards. They'll draw from the deck instead."
+        d.pending.discard(uid)
+        if not d.pending:
+            await finish_donation(s, d, True)
+        return text
+
+
+class DonateView(GuardedView):
+    def __init__(self, s: Session, d: Donation):
+        super().__init__(timeout=None)
+        self.s = s
+        self.d = d
+
+    @discord.ui.button(label="Give a card", style=discord.ButtonStyle.danger)
+    async def give(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = interaction.user.id
+        if self.s.donation is not self.d or uid not in self.d.pending:
+            return await interaction.response.send_message("This isn't waiting on you.", ephemeral=True)
+        counts = Counter(self.s.game.hands.get(uid, []))
+        options = [
+            discord.SelectOption(label=c.name + (f"  ×{n}" if n > 1 else ""), value=c.code)
+            for c, n in sorted(counts.items(), key=lambda kv: sort_key(kv[0]))[:25]
+        ]
+        await interaction.response.send_message(
+            "Pick the card to give away:", view=GiveCardView(self.s, self.d, uid, options), ephemeral=True
+        )
+
+    @discord.ui.button(label="Keep my cards", style=discord.ButtonStyle.secondary)
+    async def keep(self, interaction: discord.Interaction, button: discord.ui.Button):
+        text = await donor_answer(self.s, self.d, interaction.user.id, None)
+        await interaction.response.send_message(text, ephemeral=True)
+
+
+class GiveCardView(GuardedView):
+    def __init__(self, s: Session, d: Donation, uid: int, options: list):
+        super().__init__(timeout=DONATE_SECONDS)
+        self.s, self.d, self.uid = s, d, uid
+        select = discord.ui.Select(placeholder="Choose a card", options=options)
+
+        async def picked(interaction: discord.Interaction):
+            text = await donor_answer(s, d, uid, Card.from_code(select.values[0]))
+            await interaction.response.edit_message(content=text, view=None)
+
+        select.callback = picked
+        self.add_item(select)
+
+
 async def turn_clock(s: Session, turn_no: int) -> None:
     try:
-        await asyncio.sleep(TURN_SECONDS)
+        await asyncio.sleep(s.turn_seconds)
     except asyncio.CancelledError:
         return
     async with s.lock:
         g = s.game
-        if sessions.get(s.channel_id) is not s or g is None or g.winner is not None or s.turn_no != turn_no:
+        if (
+            sessions.get(s.channel_id) is not s or g is None or g.winner is not None
+            or s.turn_no != turn_no or s.donation is not None
+        ):
             return
         uid = g.current
         s.idle[uid] = s.idle.get(uid, 0) + 1
@@ -551,6 +814,17 @@ class RematchView(GuardedView):
         await interaction.response.edit_message(view=None)
 
 
+def apply_ranked_result(s: Session) -> None:
+    """Rate a finished ranked game. Leavers (and idle removals) lose extra; players the owner
+    removed are left out."""
+    g = s.game
+    started = [p for p in s.start_players if p not in s.excused]
+    if len(started) < 2 or g.winner not in started:
+        return
+    leavers = {p for p in started if p not in g.players}
+    s.rating_result = ratings.apply_game(started, g.winner, leavers)
+
+
 async def refresh(s: Session) -> None:
     """Post a fresh table message at the bottom of the channel and remove the old one,
     so nobody has to scroll up to find the game."""
@@ -562,6 +836,10 @@ async def refresh(s: Session) -> None:
         last_games[s.channel_id] = list(g.players)
         last_call_rule[s.channel_id] = s.call_rule
         cancel_calls(s)
+        await cancel_donation(s)
+        last_ranked[s.channel_id] = s.ranked
+        if s.ranked:
+            apply_ranked_result(s)
         history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at)
         new_view = RematchView(s.channel_id)
     else:
@@ -613,6 +891,12 @@ async def act(s: Session, interaction: discord.Interaction, fn, reply=None, foll
         if sessions.get(s.channel_id) is not s or s.game is None:
             await interaction.response.send_message("This game has ended.", ephemeral=True)
             return False
+        if s.donation is not None:
+            await interaction.response.send_message(
+                "⏸ The game is paused while the other players decide whether to give a card.",
+                ephemeral=True,
+            )
+            return False
         try:
             fn(s.game)
         except GameError as err:
@@ -645,11 +929,19 @@ async def act(s: Session, interaction: discord.Interaction, fn, reply=None, foll
 # Lobby
 # ---------------------------------------------------------------------------
 
+def make_game(s: Session, seats: list[int]) -> Game:
+    if s.ranked:
+        return Game(seats, decks=RANKED_DECKS, hand_size=RANKED_HAND_SIZE, strict_finish=True)
+    return Game(seats)
+
+
 class LobbyView(GuardedView):
     def __init__(self, s: Session):
         super().__init__(timeout=None)
         self.s = s
         self.call_toggle.label = f"Pocho call: {'On' if s.call_rule else 'Off'}"
+        if s.ranked:
+            self.remove_item(self.call_toggle)  # ranked rules can't be changed
 
     @discord.ui.button(label="Pocho call: On", style=discord.ButtonStyle.secondary, row=1)
     async def call_toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -672,7 +964,7 @@ class LobbyView(GuardedView):
         uid = interaction.user.id
         if uid in s.players:
             return await interaction.response.send_message("You're already in.", ephemeral=True)
-        if len(s.players) >= MAX_PLAYERS:
+        if len(s.players) >= s.max_players:
             return await interaction.response.send_message("The lobby is full.", ephemeral=True)
         s.players.append(uid)
         await interaction.response.edit_message(embed=lobby_embed(s))
@@ -712,7 +1004,7 @@ class LobbyView(GuardedView):
             )
         seats = list(s.players)
         random.shuffle(seats)  # random first player and turn order
-        s.game = Game(seats)
+        s.game = make_game(s, seats)
         s.start_players = list(seats)
         s.started_at = time.time()
         s.message = interaction.message
@@ -789,7 +1081,7 @@ class HandView(GuardedView):
                     discord.SelectOption(
                         label=label,
                         value=c.code,
-                        description="Playable" if g.can_play(c) else None,
+                        description="Playable" if g.can_play(c, uid) else None,
                     )
                 )
             name = COLOR_NAMES[color] if color else "Wild"
@@ -954,16 +1246,18 @@ async def no_game(interaction: discord.Interaction) -> None:
 
 
 async def open_lobby(
-    channel, user_id: int, players: Optional[list[int]] = None, call_rule: bool = True
+    channel, user_id: int, players: Optional[list[int]] = None, call_rule: bool = True,
+    ranked: bool = False,
 ) -> Optional[str]:
     """Open a lobby in `channel`. Returns an error message, or None on success."""
     cid = channel.id
     if cid in sessions:
         return f"There's already a lobby or game in this channel. Use /pocho end to close it."
     s = Session(user_id, cid)
-    s.call_rule = call_rule and POCHO_SECONDS > 0
+    s.ranked = ranked
+    s.call_rule = True if ranked else (call_rule and POCHO_SECONDS > 0)
     if players:
-        s.players = list(players)[:MAX_PLAYERS]
+        s.players = list(players)[: s.max_players]
     guild = getattr(channel, "guild", None)
     s.guild_id = getattr(guild, "id", 0)
     s.where = f"{getattr(guild, 'name', '?')} #{getattr(channel, 'name', cid)}"
@@ -987,6 +1281,7 @@ async def end_session(s: Session) -> None:
         active.remove(s.channel_id)
         cancel_clock(s)
         cancel_calls(s)
+        await cancel_donation(s)
         if s.game is not None and s.game.winner is None:
             history.record(s.guild_id, s.channel_id, s.start_players, None, s.started_at)
         if s.view:
@@ -997,7 +1292,9 @@ async def end_session(s: Session) -> None:
             pass
 
 
-async def remove_from_session(s: Session, uid: int, why: Optional[str] = None) -> bool:
+async def remove_from_session(
+    s: Session, uid: int, why: Optional[str] = None, excused: bool = False
+) -> bool:
     """Take a player out of a lobby or running game. Returns True if they were in it."""
     async with s.lock:
         if sessions.get(s.channel_id) is not s:
@@ -1028,6 +1325,10 @@ async def remove_from_session(s: Session, uid: int, why: Optional[str] = None) -
         except GameError:
             return False
         s.idle.pop(uid, None)
+        if excused:
+            s.excused.add(uid)
+        if s.donation is not None:
+            await donation_player_left(s, uid)
         sync_calls(s)
         await refresh(s)
         return True
@@ -1036,7 +1337,7 @@ async def remove_from_session(s: Session, uid: int, why: Optional[str] = None) -
 async def remove_everywhere(uid: int) -> int:
     count = 0
     for s in list(sessions.values()):
-        if await remove_from_session(s, uid):
+        if await remove_from_session(s, uid, excused=True):
             count += 1
     return count
 
@@ -1134,7 +1435,7 @@ async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
             return "A game is already running here. Wait for it to finish, then join the next lobby."
         if uid in s.players:
             return "You're already in the lobby."
-        if len(s.players) >= MAX_PLAYERS:
+        if len(s.players) >= s.max_players:
             return "The lobby is full."
         s.players.append(uid)
         try:
@@ -1159,7 +1460,7 @@ async def start_game_from_command(s: Session, uid: int) -> Optional[str]:
             )
         seats = list(s.players)
         random.shuffle(seats)  # random first player and turn order
-        s.game = Game(seats)
+        s.game = make_game(s, seats)
         s.start_players = list(seats)
         s.started_at = time.time()
         start_clock(s)
@@ -1193,6 +1494,57 @@ async def start_game_from_command(s: Session, uid: int) -> Optional[str]:
     return None
 
 
+async def open_ranked(channel, uid: int) -> Optional[str]:
+    """`P ranked`: open a lobby with the fixed ranked rules."""
+    if channel.id in sessions:
+        return "There's already a lobby or game in this channel. Use the end command to close it."
+    return await open_lobby(channel, uid, ranked=True)
+
+
+def rank_text(uid: int) -> str:
+    st = ratings.stats(uid)
+    if not st["games"]:
+        return (
+            f"<@{uid}> hasn't played ranked yet: **{tier_for(START_ELO)}**, {START_ELO} {RATING_NAME}. "
+            f"Open a ranked lobby with `{PREFIX} ranked`."
+        )
+    return (
+        f"**<@{uid}>: {ratings.rank_name(uid)}**, {st['elo']} {RATING_NAME}\n"
+        f"Ranked games: {st['games']}, wins: {st['wins']}, losses: {st['losses']}, "
+        f"best: {st['peak']} {RATING_NAME}"
+    )
+
+
+def ranked_leaderboard_text() -> str:
+    rows = ratings.leaderboard(10)
+    if not rows:
+        return "Nobody has played ranked yet. Open a lobby with `" + PREFIX + " ranked`."
+    lines = [
+        f"{n}. <@{uid}>: **{ratings.rank_name(uid)}**, {elo} {RATING_NAME}" for n, (uid, elo) in enumerate(rows, 1)
+    ]
+    ladder = " → ".join(f"{name} {low}+" if low else name for name, low in RANKS)
+    return "**Ranked leaderboard (all servers)**\n" + "\n".join(lines) + f"\n\nRanks: {ladder}"
+
+
+@pocho.command(name="ranked", description="Open a ranked lobby (fixed rules, Elo and ranks)")
+async def ranked_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    error = await open_ranked(interaction.channel, interaction.user.id)
+    await interaction.followup.send(error or "Ranked lobby opened! Others join, then run /pocho start.", ephemeral=True)
+
+
+@pocho.command(name="rank", description="Show a player's ranked rank and Elo")
+@app_commands.describe(user="Leave empty for yourself")
+async def rank_cmd(interaction: discord.Interaction, user: Optional[discord.User] = None):
+    target = user.id if user else interaction.user.id
+    await interaction.response.send_message(rank_text(target), allowed_mentions=discord.AllowedMentions.none())
+
+
+@pocho.command(name="rankedlb", description="The global ranked leaderboard")
+async def rankedlb_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(ranked_leaderboard_text(), allowed_mentions=discord.AllowedMentions.none())
+
+
 async def start_or_open(channel, uid: int) -> tuple[Optional[str], str]:
     """`start`: opens a lobby, or (when typed again by the host) starts the game.
     Returns (error, what_happened) where what_happened is "lobby" or "started"."""
@@ -1213,6 +1565,8 @@ async def set_call_rule_command(channel_id: int, uid: int, arg: str) -> tuple[Op
     s = sessions.get(channel_id)
     if s is None:
         return f"There's no lobby here. Open one with `{PREFIX} start`.", ""
+    if s.ranked:
+        return "Ranked rules can't be changed. The Pocho call is always on in ranked.", ""
     word = arg.strip().lower()
     state = f"The Pocho call is {'on' if s.call_rule else 'off'}."
     if word == "":
@@ -1246,7 +1600,9 @@ async def start_rematch(channel, uid: int) -> Optional[str]:
     if channel.id in sessions:
         return "There's already a lobby or game in this channel."
     ordered = [uid] + [p for p in players if p != uid and block_message(p) is None]
-    error = await open_lobby(channel, uid, ordered, last_call_rule.get(channel.id, True))
+    error = await open_lobby(
+        channel, uid, ordered, last_call_rule.get(channel.id, True), ranked=last_ranked.get(channel.id, False)
+    )
     if error is None:
         last_games.pop(channel.id, None)
     return error
@@ -1377,7 +1733,7 @@ async def play_card_autocomplete(interaction: discord.Interaction, current: str)
     mine = g.winner is None and g.current == uid
     choices = []
     for c in sorted(set(g.hands[uid]), key=sort_key):
-        ok = mine and g.can_play(c)
+        ok = mine and g.can_play(c, uid)
         label = ("✅ " if ok else "▫️ ") + card_label(c)
         if current.lower() in label.lower():
             choices.append((not ok, len(choices), label, c))
@@ -1406,12 +1762,12 @@ PREFIX_RE = re.compile(
 )
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "hand", "play", "draw", "commands", "leave", "rematch",
-    "stats", "leaderboard", "lb", "history", "join", "pocho", "call",
+    "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup",
-    "addwin", "addloss", "resetstats", "as",
+    "addwin", "addloss", "resetstats", "as", "setelo",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -1515,12 +1871,14 @@ def commands_text(uid: int) -> str:
         f"The host turns this on or off in the lobby with the button or `{PREFIX} call on` / `{PREFIX} call off`.\n"
         f"`{PREFIX} stats` (or `{PREFIX} stats @user`), `{PREFIX} leaderboard` (`{PREFIX} lb`), "
         f"`{PREFIX} history`: wins, top players, recent games\n"
+        f"`{PREFIX} ranked`: open a ranked lobby (fixed rules, {RATING_NAME} and ranks)\n"
+        f"`{PREFIX} rank` (or `{PREFIX} rank @user`), `{PREFIX} rlb`: your rank, and the global ranked leaderboard\n"
         f"`{PREFIX} rematch`: after a game, open a lobby with the same players\n"
         f"`{PREFIX} end`: end the game (host or moderator)\n"
         f"`{PREFIX} rules`: show the rules\n"
         f"`{PREFIX} commands`: show this list\n"
         "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
-        "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
+        "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -1548,7 +1906,8 @@ OWNER_HELP = (
     f"`{PREFIX} as @user play red 5`: run any normal command as that player (their hand is sent to you)\n"
     f"`{PREFIX} addwin @user 3`, `{PREFIX} addloss @user 2`: add wins or losses (negative numbers remove them)\n"
     f"`{PREFIX} resetstats @user`: wipe their stats in this server\n"
-    f"`{PREFIX} backup`: back up the bans, roles and game history to GitHub right now\n"
+    f"`{PREFIX} setelo @user 1500`: set someone's ranked {RATING_NAME}\n"
+    f"`{PREFIX} backup`: back up the bans, roles, game history and ranked ratings to GitHub right now\n"
     f"`{PREFIX} commands`: the normal commands (for everyone)\n"
     f"`{PREFIX} oc` (same as `{PREFIX} owner commands`): DM you this list\n"
     f"`{PREFIX} oc v`: show this list in the server for everyone to see\n"
@@ -1732,6 +2091,13 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             f"{'to' if amount > 0 else 'from'} <@{target}>. Now: {st['wins']} wins in {st['games']} games."
         )
 
+    if command == "setelo":
+        target = parse_user(tokens[0]) if tokens else None
+        if target is None or len(tokens) < 2 or not tokens[1].isdigit():
+            return await say(f"❌ Use `{PREFIX} setelo @user 1500`.")
+        ratings.set_elo(target, int(tokens[1]))
+        return await say(f"✅ <@{target}> is now {ratings.rank_name(target)}, {ratings.elo(target)} {RATING_NAME}.")
+
     if command == "backup":
         try:
             names = await asyncio.to_thread(backup.backup_sync, True)
@@ -1792,7 +2158,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
 
         if command == "kick":
             s = sessions.get(cid)
-            if s is None or not await remove_from_session(s, target):
+            if s is None or not await remove_from_session(s, target, excused=True):
                 return await say("That player isn't in a game or lobby here.")
             return await say(f"✅ Removed <@{target}>.")
 
@@ -1877,6 +2243,20 @@ async def handle_prefix(message: discord.Message) -> bool:
                 f"Lobby opened! Others type `{PREFIX} join`. When 2 to {MAX_PLAYERS} are in, "
                 f"the host types `{PREFIX} start` again.",
             )
+    elif command == "ranked":
+        error = await open_ranked(message.channel, uid)
+        await reply_temp(
+            message,
+            error or (
+                f"Ranked lobby opened! Others type `{PREFIX} join`. When 2 to {RANKED_MAX_PLAYERS} "
+                f"are in, the host types `{PREFIX} start` again."
+            ),
+        )
+    elif command == "rank":
+        target = parse_user(rest.split()[0]) if rest.split() else uid
+        await reply_temp(message, rank_text(target) if target else "❌ Say who: a mention or a user ID, or leave it empty for yourself.")
+    elif command == "rlb":
+        await reply_temp(message, ranked_leaderboard_text())
     elif command == "pocho":
         if not await call_pocho(cid, uid):
             await reply_temp(message, "You don't need to call Pocho right now.")
