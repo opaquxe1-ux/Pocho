@@ -4,6 +4,7 @@ Environment variables:
   DISCORD_TOKEN  (required) your bot token
   GUILD_ID       (optional) a server ID, so slash commands appear there instantly
   OWNER_ID       (optional) Discord user ID with owner powers (default: the built-in owner)
+  STATUS_TEXT    (optional) the bot's "Playing ..." status (default: Pocho | p rules)
   BLOCKLIST_FILE (optional) where bans and the blacklist are saved (default blocklist.json)
 """
 import asyncio
@@ -35,6 +36,7 @@ from game import (
 
 TOKEN = os.environ.get("DISCORD_TOKEN")
 GUILD_ID = os.environ.get("GUILD_ID")
+STATUS_TEXT = os.environ.get("STATUS_TEXT", "Pocho | p rules")
 OWNER_ID = int(os.environ.get("OWNER_ID", "1535614224850624554"))
 blocklist = Blocklist(os.environ.get("BLOCKLIST_FILE", "blocklist.json"))
 
@@ -519,6 +521,9 @@ class PochoBot(discord.Client):
 
     async def on_ready(self):
         print(f"Logged in as {self.user} ({self.user.id})")
+        await self.change_presence(
+            status=discord.Status.online, activity=discord.Game(name=STATUS_TEXT)
+        )
 
     async def on_message(self, message: discord.Message):
         if message.author.bot or message.guild is None or not message.content:
