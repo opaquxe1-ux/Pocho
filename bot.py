@@ -3,6 +3,8 @@
 Environment variables:
   DISCORD_TOKEN  (required) your bot token
   GUILD_ID       (optional) a server ID, so slash commands appear there instantly
+  OWNER_ID       (optional) Discord user ID with owner powers (default: the built-in owner)
+  BLOCKLIST_FILE (optional) where bans and the blacklist are saved (default blocklist.json)
 """
 import asyncio
 import io
@@ -15,6 +17,7 @@ import discord
 from discord import app_commands
 
 from cards import table_png
+from moderation import Blocklist, format_duration, parse_duration
 from game import (
     COLOR_EMOJI,
     COLOR_NAMES,
@@ -32,6 +35,8 @@ from game import (
 
 TOKEN = os.environ.get("DISCORD_TOKEN")
 GUILD_ID = os.environ.get("GUILD_ID")
+OWNER_ID = int(os.environ.get("OWNER_ID", "1535614224850624554"))
+blocklist = Blocklist(os.environ.get("BLOCKLIST_FILE", "blocklist.json"))
 
 ALL_CARDS = set(build_deck())
 
@@ -71,6 +76,46 @@ def rules_text() -> str:
     )
 
 
+def block_message(uid: int) -> Optional[str]:
+    """Text to show a banned or blacklisted user, or None if they may play."""
+    if uid == OWNER_ID:
+        return None
+    hit = blocklist.check(uid)
+    if hit is None:
+        return None
+    kind, left = hit
+    if kind == "blacklist":
+        return "🚫 You're blacklisted from using Pocho."
+    return f"⏳ You're banned from using Pocho for another {format_duration(left)}."
+
+
+class GuardedView(discord.ui.View):
+    """Base for every button view: banned and blacklisted users can't press anything."""
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        msg = block_message(interaction.user.id)
+        if msg:
+            await interaction.response.send_message(msg, ephemeral=True)
+            return False
+        return True
+
+
+class PochoTree(app_commands.CommandTree):
+    """Same guard for slash commands."""
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        msg = block_message(interaction.user.id)
+        if msg:
+            await interaction.response.send_message(msg, ephemeral=True)
+            return False
+        return True
+
+    async def on_error(self, interaction, error) -> None:
+        if isinstance(error, app_commands.CheckFailure):
+            return
+        await super().on_error(interaction, error)
+
+
 class Session:
     """One lobby or game per channel."""
 
@@ -82,6 +127,7 @@ class Session:
         self.message: Optional[discord.Message] = None
         self.view: Optional[discord.ui.View] = None
         self.lock = asyncio.Lock()
+        self.where = ""  # "Server #channel", for the owner's game list
 
 
 sessions: dict[int, Session] = {}
@@ -284,7 +330,7 @@ async def act(s: Session, interaction: discord.Interaction, fn, reply=None, foll
 # Lobby
 # ---------------------------------------------------------------------------
 
-class LobbyView(discord.ui.View):
+class LobbyView(GuardedView):
     def __init__(self, s: Session):
         super().__init__(timeout=None)
         self.s = s
@@ -359,7 +405,7 @@ class LobbyView(discord.ui.View):
 # Table (public message) and private hand
 # ---------------------------------------------------------------------------
 
-class TableView(discord.ui.View):
+class TableView(GuardedView):
     def __init__(self, s: Session):
         super().__init__(timeout=None)
         self.s = s
@@ -377,7 +423,7 @@ class TableView(discord.ui.View):
         )
 
 
-class HandView(discord.ui.View):
+class HandView(GuardedView):
     """Private dropdowns, one per color (max 13 options each, under Discord's 25 limit)."""
 
     def __init__(self, s: Session, uid: int):
@@ -430,7 +476,7 @@ class HandView(discord.ui.View):
         await act(s, interaction, lambda g: g.play(uid, card), reply=reply)
 
 
-class ColorView(discord.ui.View):
+class ColorView(GuardedView):
     def __init__(self, s: Session, uid: int, card: Card):
         super().__init__(timeout=120)
         self.s = s
@@ -461,7 +507,7 @@ class PochoBot(discord.Client):
         intents = discord.Intents.default()
         intents.message_content = message_content  # needed for prefix commands
         super().__init__(intents=intents)
-        self.tree = app_commands.CommandTree(self)
+        self.tree = PochoTree(self)
 
     async def setup_hook(self):
         if GUILD_ID:
@@ -512,6 +558,8 @@ async def open_lobby(channel, user_id: int) -> Optional[str]:
     if cid in sessions:
         return f"There's already a lobby or game in this channel. Use /pocho end to close it."
     s = Session(user_id, cid)
+    guild = getattr(channel, "guild", None)
+    s.where = f"{getattr(guild, 'name', '?')} #{getattr(channel, 'name', cid)}"
     sessions[cid] = s
     try:
         s.view = LobbyView(s)
@@ -536,6 +584,44 @@ async def end_session(s: Session) -> None:
             pass
 
 
+async def remove_from_session(s: Session, uid: int) -> bool:
+    """Take a player out of a lobby or running game. Returns True if they were in it."""
+    async with s.lock:
+        if sessions.get(s.channel_id) is not s:
+            return False
+        if s.game is None:
+            if uid not in s.players:
+                return False
+            s.players.remove(uid)
+            try:
+                if not s.players:
+                    sessions.pop(s.channel_id, None)
+                    if s.view:
+                        s.view.stop()
+                    await s.message.edit(content="Lobby closed.", embed=None, view=None)
+                else:
+                    if s.host == uid:
+                        s.host = s.players[0]
+                    await s.message.edit(embed=lobby_embed(s))
+            except discord.HTTPException:
+                pass
+            return True
+        try:
+            s.game.remove_player(uid)
+        except GameError:
+            return False
+        await refresh(s)
+        return True
+
+
+async def remove_everywhere(uid: int) -> int:
+    count = 0
+    for s in list(sessions.values()):
+        if await remove_from_session(s, uid):
+            count += 1
+    return count
+
+
 @pocho.command(name="start", description="Open a lobby for a new Pocho game in this channel")
 async def start_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -550,7 +636,10 @@ async def end_cmd(interaction: discord.Interaction):
         return await interaction.response.send_message(
             "There's no Pocho lobby or game here.", ephemeral=True
         )
-    if interaction.user.id != s.host and not interaction.permissions.manage_messages:
+    if (
+        interaction.user.id not in (s.host, OWNER_ID)
+        and not interaction.permissions.manage_messages
+    ):
         return await interaction.response.send_message(
             "Only the host or a moderator can end it.", ephemeral=True
         )
@@ -560,7 +649,7 @@ async def end_cmd(interaction: discord.Interaction):
 
 @pocho.command(name="rules", description="Show the Pocho rules")
 async def rules_cmd(interaction: discord.Interaction):
-    await interaction.response.send_message(rules_text(), ephemeral=True)
+    await interaction.response.send_message(rules_text())
 
 
 @pocho.command(name="hand", description="Show your cards (only you can see them)")
@@ -644,6 +733,8 @@ async def draw_cmd(interaction: discord.Interaction):
 
 PREFIX_RE = re.compile(rf"^{re.escape(PREFIX)}\s+(\w+)\s*(.*)$", re.IGNORECASE | re.DOTALL)
 PREFIX_COMMANDS = {"start", "end", "rules", "help", "hand", "play", "draw"}
+OWNER_COMMANDS = {"owner", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick"}
+USER_TOKEN = re.compile(r"<@!?(\d+)>|(\d{15,25})")
 
 
 class PrefixContext:
@@ -676,13 +767,133 @@ async def reply_temp(message: discord.Message, text: str, seconds: int = 10) -> 
         pass
 
 
+async def send_public(message: discord.Message, text: str) -> None:
+    """A normal channel message that stays (everyone can read it)."""
+    try:
+        await message.channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        pass
+
+
+def parse_user(text: str) -> Optional[int]:
+    """'<@123>', '<@!123>' or '123456789012345678' -> the user id."""
+    m = USER_TOKEN.fullmatch(text.strip())
+    return int(m.group(1) or m.group(2)) if m else None
+
+
+OWNER_HELP = (
+    "**Owner commands**\n"
+    f"`{PREFIX} ban @user 60m`: temporary ban (s, m, h, d; like `30s`, `2h`, `3d`)\n"
+    f"`{PREFIX} unban @user`: lift a temporary ban\n"
+    f"`{PREFIX} blacklist @user`: permanent ban\n"
+    f"`{PREFIX} remove @user f blacklist`: take someone off the blacklist\n"
+    f"`{PREFIX} bans`: list bans and the blacklist\n"
+    f"`{PREFIX} games`: list running games and lobbies\n"
+    f"`{PREFIX} end 123456789`: end the game in any channel (or just `{PREFIX} end` here)\n"
+    f"`{PREFIX} skip`: make a stuck player draw and pass (this channel)\n"
+    f"`{PREFIX} kick @user`: remove a player from this channel's game\n"
+    "You can use a mention or a plain user ID everywhere."
+)
+
+
+def short_list(lines: list[str]) -> str:
+    text = "\n".join(lines)
+    return text if len(text) <= 1800 else text[:1800] + "\n…"
+
+
+async def handle_owner(message: discord.Message, command: str, rest: str) -> None:
+    cid = message.channel.id
+    tokens = rest.split()
+    say = lambda text, seconds=12: reply_temp(message, text, seconds=seconds)  # noqa: E731
+
+    if command == "owner":
+        return await say(OWNER_HELP, 60)
+
+    if command == "bans":
+        lines = []
+        for uid in sorted(blocklist.blacklisted):
+            lines.append(f"🚫 <@{uid}> `{uid}`: blacklisted")
+        for uid, left in sorted(blocklist.active_bans().items()):
+            lines.append(f"⏳ <@{uid}> `{uid}`: {format_duration(left)} left")
+        return await say(short_list(lines) if lines else "Nobody is banned or blacklisted.", 30)
+
+    if command == "games":
+        lines = []
+        for s in sessions.values():
+            state = f"{len(s.game.players)} playing" if s.game else f"lobby, {len(s.players)} joined"
+            lines.append(f"`{s.channel_id}` {s.where or 'unknown'}: {state}")
+        return await say(short_list(lines) if lines else "No games or lobbies are running.", 30)
+
+    if command == "skip":
+        s = running_game_in(cid)
+        if s is None:
+            return await say("No game is running in this channel.")
+        stuck = s.game.current
+        if await act(s, PrefixContext(message), lambda g: g.draw(g.current)):
+            await say(f"Made <@{stuck}> draw and pass.")
+        return
+
+    if command in ("ban", "unban", "blacklist", "kick", "remove"):
+        target = parse_user(tokens[0]) if tokens else None
+        if target is None:
+            return await say(f"❌ Say who: a mention or a user ID. `{PREFIX} owner` lists the commands.")
+        if target == OWNER_ID and command in ("ban", "blacklist", "kick"):
+            return await say("❌ That's you.")
+
+        if command == "unban":
+            ok = blocklist.unban(target)
+            return await say(f"✅ <@{target}> can play again." if ok else f"<@{target}> has no temporary ban.")
+
+        if command == "remove":
+            # p remove <user> f blacklist   (also "from", and "ban" for temporary bans)
+            words = [w.lower() for w in tokens[1:]]
+            if len(words) != 2 or words[0] not in ("f", "from") or words[1] not in ("blacklist", "ban"):
+                return await say(f"❌ Use `{PREFIX} remove @user f blacklist`.")
+            if words[1] == "blacklist":
+                ok = blocklist.unblacklist(target)
+                return await say(
+                    f"✅ <@{target}> is off the blacklist." if ok else f"<@{target}> isn't blacklisted."
+                )
+            ok = blocklist.unban(target)
+            return await say(f"✅ <@{target}> can play again." if ok else f"<@{target}> has no temporary ban.")
+
+        if command == "kick":
+            s = sessions.get(cid)
+            if s is None or not await remove_from_session(s, target):
+                return await say("That player isn't in a game or lobby here.")
+            return await say(f"✅ Removed <@{target}>.")
+
+        if command == "blacklist":
+            new = blocklist.blacklist(target)
+            blocklist.unban(target)
+            removed = await remove_everywhere(target)
+            note = f" (also removed from {removed} game{'s' if removed != 1 else ''})" if removed else ""
+            return await say(
+                (f"🚫 <@{target}> is blacklisted{note}." if new else f"<@{target}> was already blacklisted{note}.")
+            )
+
+        # ban
+        try:
+            seconds = parse_duration("".join(tokens[1:]))
+        except ValueError as err:
+            return await say(f"❌ {err} Example: `{PREFIX} ban @user 60m`")
+        blocklist.ban(target, seconds)
+        removed = await remove_everywhere(target)
+        note = f" (also removed from {removed} game{'s' if removed != 1 else ''})" if removed else ""
+        await say(f"⏳ <@{target}> is banned for {format_duration(seconds)}{note}.")
+
+
 async def handle_prefix(message: discord.Message) -> bool:
     """Run a prefix command if the message is one. Returns True if it was handled."""
     match = PREFIX_RE.match(message.content.strip())
     if not match:
         return False
     command, rest = match.group(1).lower(), match.group(2).strip()
-    if command not in PREFIX_COMMANDS:
+    uid = message.author.id
+    if command in OWNER_COMMANDS:
+        if uid != OWNER_ID:
+            return False  # not an owner: behave as if it isn't a command at all
+    elif command not in PREFIX_COMMANDS:
         return False
 
     try:  # keep the channel tidy (needs Manage Messages; fine if it fails)
@@ -691,19 +902,27 @@ async def handle_prefix(message: discord.Message) -> bool:
         pass
 
     cid = message.channel.id
-    uid = message.author.id
 
-    if command in ("rules", "help"):
-        await reply_temp(message, rules_text(), seconds=60)
+    blocked = block_message(uid)
+    if blocked:
+        await reply_temp(message, blocked)
+    elif command in OWNER_COMMANDS:
+        await handle_owner(message, command, rest)
+    elif command in ("rules", "help"):
+        await send_public(message, rules_text())
     elif command == "start":
         error = await open_lobby(message.channel, uid)
         if error:
             await reply_temp(message, error)
     elif command == "end":
-        s = sessions.get(cid)
+        target = int(rest) if (uid == OWNER_ID and rest.isdigit()) else cid
+        s = sessions.get(target)
         if s is None:
-            await reply_temp(message, "There's no Pocho lobby or game here.")
-        elif uid != s.host and not message.channel.permissions_for(message.author).manage_messages:
+            await reply_temp(message, "There's no Pocho lobby or game there." if target != cid else "There's no Pocho lobby or game here.")
+        elif (
+            uid not in (s.host, OWNER_ID)
+            and not message.channel.permissions_for(message.author).manage_messages
+        ):
             await reply_temp(message, "Only the host or a moderator can end it.")
         else:
             await end_session(s)
