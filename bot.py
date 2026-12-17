@@ -159,8 +159,11 @@ def rules_embed() -> discord.Embed:
         value=(
             f"Open one with `{PREFIX} ranked` or `/pocho ranked`. The rules are fixed:\n"
             + RANKED_RULES_TEXT
-            + f"\nRanks: " + ", ".join(name for name, _low in RANKS) + f". See yours with `{PREFIX} rank`, "
-            f"the top players with `{PREFIX} rlb`."
+            + f"\n**Ranks** (each is 5 to 1, 100 {RATING_NAME} per division; Diamond is 3 to 1): "
+            + ", ".join(name for name, _low in RANKS)
+            + f" (from {RANKS[-1][1]}, numbered). A win gives 20 to 110 {RATING_NAME}: more at lower ranks "
+            f"and with a higher win rate. A loss or leaving costs at most 15. See yours with "
+            f"`{PREFIX} rank`, the top with `{PREFIX} rlb`."
         ),
         inline=False,
     )
@@ -1986,7 +1989,7 @@ PREFIX_COMMANDS = {
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup",
-    "addwin", "addloss", "resetstats", "as", "setelo",
+    "addwin", "addloss", "resetstats", "as", "setelo", "addelo",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -2126,7 +2129,8 @@ OWNER_HELP = (
     f"`{PREFIX} as @user play red 5`: run any normal command as that player (their hand is sent to you)\n"
     f"`{PREFIX} addwin @user 3`, `{PREFIX} addloss @user 2`: add wins or losses (negative numbers remove them)\n"
     f"`{PREFIX} resetstats @user`: wipe their stats in this server\n"
-    f"`{PREFIX} setelo @user 1500`: set someone's ranked {RATING_NAME}\n"
+    f"`{PREFIX} addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
+    f"`{PREFIX} setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
     f"`{PREFIX} backup`: back up the bans, roles, game history and ranked ratings to GitHub right now\n"
     f"`{PREFIX} commands`: the normal commands (for everyone)\n"
     f"`{PREFIX} oc` (same as `{PREFIX} owner commands`): DM you this list\n"
@@ -2309,6 +2313,20 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         return await say(
             f"✅ {verb} {abs(amount)} {one if abs(amount) == 1 else many} "
             f"{'to' if amount > 0 else 'from'} <@{target}>. Now: {st['wins']} wins in {st['games']} games."
+        )
+
+    if command == "addelo":
+        target = parse_user(tokens[0]) if tokens else None
+        try:
+            amount = int(tokens[1]) if len(tokens) > 1 else None
+        except ValueError:
+            amount = None
+        if target is None or not amount:
+            return await say(f"❌ Use `{PREFIX} addelo @user 500` (a negative number removes {RATING_NAME}).")
+        old = ratings.elo(target)
+        new = ratings.add_elo(target, amount)
+        return await say(
+            f"✅ <@{target}>: {old} → {new} {RATING_NAME}, now **{ratings.rank_name(target)}**."
         )
 
     if command == "setelo":
