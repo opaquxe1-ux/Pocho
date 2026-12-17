@@ -32,6 +32,9 @@ class GameHistory:
             "winner": None if winner is None else int(winner),
             "start": int(started), "end": int(now),
         }
+        return self._append(entry)
+
+    def _append(self, entry: dict) -> dict:
         self.games.append(entry)
         try:
             with open(self.path, "a", encoding="utf-8") as f:
@@ -40,31 +43,59 @@ class GameHistory:
             print(f"Couldn't write {self.path}: {err}")
         return entry
 
+    def adjust(self, guild_id: int, uid: int, wins: int = 0, losses: int = 0,
+               now: Optional[float] = None) -> dict:
+        """Owner tool: add (or, with negative numbers, remove) wins and losses for a player."""
+        return self._append({"type": "adjust", "guild": int(guild_id), "user": int(uid),
+                             "wins": int(wins), "losses": int(losses),
+                             "end": int(time.time() if now is None else now)})
+
+    def reset(self, guild_id: int, uid: int, now: Optional[float] = None) -> dict:
+        """Owner tool: wipe a player's stats in this server."""
+        return self._append({"type": "reset", "guild": int(guild_id), "user": int(uid),
+                             "end": int(time.time() if now is None else now)})
+
     # ---- lookups (per server) ----
 
-    def _finished(self, guild_id: int):
-        return [g for g in self.games if g["guild"] == guild_id and g["winner"] is not None]
+    def _totals(self, guild_id: int) -> dict[int, dict]:
+        """Replay the log: {user id: {"wins", "games", "last"}}."""
+        totals: dict[int, dict] = {}
+
+        def row(uid):
+            return totals.setdefault(uid, {"wins": 0, "games": 0, "last": None})
+
+        for e in self.games:
+            if e["guild"] != guild_id:
+                continue
+            kind = e.get("type", "game")
+            if kind == "game" and e["winner"] is not None:
+                for p in e["players"]:
+                    r = row(p)
+                    r["games"] += 1
+                    r["last"] = e
+                row(e["winner"])["wins"] += 1
+            elif kind == "adjust":
+                r = row(e["user"])
+                r["wins"] = max(0, r["wins"] + e["wins"])
+                r["games"] = max(r["wins"], r["games"] + e["wins"] + e["losses"])
+            elif kind == "reset":
+                totals.pop(e["user"], None)
+        return totals
 
     def stats(self, guild_id: int, uid: int) -> dict:
-        mine = [g for g in self._finished(guild_id) if uid in g["players"]]
-        wins = sum(1 for g in mine if g["winner"] == uid)
+        r = self._totals(guild_id).get(uid) or {"wins": 0, "games": 0, "last": None}
         return {
-            "games": len(mine), "wins": wins,
-            "rate": round(100 * wins / len(mine)) if mine else 0,
-            "last": mine[-1] if mine else None,
+            "games": r["games"], "wins": r["wins"],
+            "rate": round(100 * r["wins"] / r["games"]) if r["games"] else 0,
+            "last": r["last"],
         }
 
     def leaderboard(self, guild_id: int, limit: int = 10) -> list[tuple[int, int, int]]:
         """[(user id, wins, games)], best first."""
-        wins: dict[int, int] = {}
-        games: dict[int, int] = {}
-        for g in self._finished(guild_id):
-            for p in g["players"]:
-                games[p] = games.get(p, 0) + 1
-            wins[g["winner"]] = wins.get(g["winner"], 0) + 1
-        rows = [(u, wins.get(u, 0), n) for u, n in games.items()]
+        rows = [(u, r["wins"], r["games"]) for u, r in self._totals(guild_id).items() if r["games"]]
         rows.sort(key=lambda r: (-r[1], -(r[1] / r[2]), r[2], r[0]))
         return rows[:limit]
 
     def recent(self, guild_id: int, limit: int = 10) -> list[dict]:
-        return [g for g in self.games if g["guild"] == guild_id][-limit:][::-1]
+        games = [g for g in self.games if g["guild"] == guild_id and g.get("type", "game") == "game"]
+        return games[-limit:][::-1]

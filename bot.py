@@ -895,12 +895,14 @@ def stats_text(guild_id: int, uid: int) -> str:
     if not st["games"]:
         return f"<@{uid}> hasn't finished a game here yet."
     last = st["last"]
-    result = "won" if last["winner"] == uid else "lost"
-    return (
+    text = (
         f"**Stats for <@{uid}>**\n"
-        f"Games: {st['games']}, wins: {st['wins']}, win rate: {st['rate']}%\n"
-        f"Last game: {result} <t:{last['end']}:R>"
+        f"Games: {st['games']}, wins: {st['wins']}, win rate: {st['rate']}%"
     )
+    if last is not None:
+        result = "won" if last["winner"] == uid else "lost"
+        text += f"\nLast game: {result} <t:{last['end']}:R>"
+    return text
 
 
 def leaderboard_text(guild_id: int) -> str:
@@ -1088,6 +1090,7 @@ PREFIX_COMMANDS = {
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup",
+    "addwin", "addloss", "resetstats", "as",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -1125,6 +1128,33 @@ async def reply_temp(message: discord.Message, text: str, seconds: Optional[int]
             f"{who} {text}", allowed_mentions=discord.AllowedMentions.none()
         )
     except discord.HTTPException:
+        pass
+
+
+class ProxyUser:
+    """Stands in for a player when the owner runs a command as them (`P as @user ...`)."""
+
+    def __init__(self, uid: int, owner):
+        self.id = uid
+        self.mention = f"<@{uid}>"
+        self.bot = False
+        self._owner = owner
+
+    async def send(self, *args, **kwargs):
+        return await self._owner.send(*args, **kwargs)  # DMs (like their hand) go to the owner
+
+
+class ProxyMessage:
+    owner_proxy = True  # skips bans and permission checks, because the owner is running it
+
+    def __init__(self, real: discord.Message, uid: int, content: str):
+        self.author = ProxyUser(uid, real.author)
+        self.channel = real.channel
+        self.guild = real.guild
+        self.content = content
+        self.attachments = []
+
+    async def delete(self):
         pass
 
 
@@ -1183,6 +1213,9 @@ OWNER_HELP = (
     f"`{PREFIX} emojis`: list the bot's emojis, `{PREFIX} delemoji name` removes one\n"
     f"`{PREFIX} give @user emojis`: let them add emojis (`{PREFIX} take @user emojis` removes it)\n"
     f"`{PREFIX} make @user tester`: give them the TESTER badge (`{PREFIX} unmake @user tester` removes it)\n"
+    f"`{PREFIX} as @user play red 5`: run any normal command as that player (their hand is sent to you)\n"
+    f"`{PREFIX} addwin @user 3`, `{PREFIX} addloss @user 2`: add wins or losses (negative numbers remove them)\n"
+    f"`{PREFIX} resetstats @user`: wipe their stats in this server\n"
     f"`{PREFIX} backup`: back up the bans, roles and game history to GitHub right now\n"
     f"`{PREFIX} commands`: the normal commands, `{PREFIX} oc` or `{PREFIX} owner commands`: this list\n"
     "You can use a mention or a plain user ID everywhere."
@@ -1274,6 +1307,46 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             state = f"{len(s.game.players)} playing" if s.game else f"lobby, {len(s.players)} joined"
             lines.append(f"`{s.channel_id}` {s.where or 'unknown'}: {state}")
         return await say(short_list(lines) if lines else "No games or lobbies are running.", 30)
+
+    if command == "as":
+        target = parse_user(tokens[0]) if tokens else None
+        if target is None or len(tokens) < 2:
+            return await say(f"❌ Use `{PREFIX} as @user play red 5` (any normal command).")
+        inner = " ".join(tokens[1:])
+        match = PREFIX_RE.match(f"{PREFIX} {inner}")
+        word = match.group(1).lower() if match else ""
+        if word in OWNER_COMMANDS or word in EMOJI_COMMANDS:
+            return await say("❌ Run owner commands as yourself, not through another player.")
+        proxy = ProxyMessage(message, target, f"{PREFIX} {inner}")
+        if not await handle_prefix(proxy):
+            await say(f"❌ `{inner}` isn't a command. Try `{PREFIX} commands`.")
+        return
+
+    if command in ("addwin", "addloss", "resetstats"):
+        target = parse_user(tokens[0]) if tokens else None
+        if target is None:
+            return await say(f"❌ Say who: `{PREFIX} {command} @user" + ("" if command == "resetstats" else " 3") + "`.")
+        gid = getattr(message.guild, "id", 0)
+        if command == "resetstats":
+            history.reset(gid, target)
+            return await say(f"✅ Reset <@{target}>'s stats in this server.")
+        try:
+            amount = int(tokens[1]) if len(tokens) > 1 else 1
+        except ValueError:
+            return await say("❌ The amount has to be a whole number, like `3` or `-1`.")
+        if not -1000 <= amount <= 1000 or amount == 0:
+            return await say("❌ Use an amount between -1000 and 1000 (not 0).")
+        if command == "addwin":
+            history.adjust(gid, target, wins=amount)
+        else:
+            history.adjust(gid, target, losses=amount)
+        st = history.stats(gid, target)
+        one, many = ("win", "wins") if command == "addwin" else ("loss", "losses")
+        verb = "Added" if amount > 0 else "Removed"
+        return await say(
+            f"✅ {verb} {abs(amount)} {one if abs(amount) == 1 else many} "
+            f"{'to' if amount > 0 else 'from'} <@{target}>. Now: {st['wins']} wins in {st['games']} games."
+        )
 
     if command == "backup":
         try:
@@ -1384,7 +1457,7 @@ async def handle_prefix(message: discord.Message) -> bool:
 
     cid = message.channel.id
 
-    blocked = block_message(uid)
+    blocked = None if (getattr(message, "owner_proxy", False) is True) else block_message(uid)
     if blocked:
         await reply_temp(message, blocked)
     elif command in OWNER_COMMANDS or command in EMOJI_COMMANDS:
@@ -1421,6 +1494,7 @@ async def handle_prefix(message: discord.Message) -> bool:
             await reply_temp(message, "There's no Pocho lobby or game there." if target != cid else "There's no Pocho lobby or game here.")
         elif (
             uid not in (s.host, OWNER_ID)
+            and not (getattr(message, "owner_proxy", False) is True)
             and not message.channel.permissions_for(message.author).manage_messages
         ):
             await reply_temp(message, "Only the host or a moderator can end it.")
