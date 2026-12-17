@@ -5,13 +5,17 @@ Environment variables:
   GUILD_ID       (optional) a server ID, so slash commands appear there instantly
   OWNER_ID       (optional) Discord user ID with owner powers (default: the built-in owner)
   STATUS_TEXT    (optional) the bot's "Playing ..." status (default: Pocho | p rules)
+  TURN_SECONDS   (optional) seconds a player has to move before auto-draw (default 120, 0 = off)
+  ACTIVE_FILE    (optional) where live games are remembered for the restart notice
   ROLES_FILE     (optional) where the emoji and tester roles are saved (default roles.json)
   BLOCKLIST_FILE (optional) where bans and the blacklist are saved (default blocklist.json)
 """
 import asyncio
 import io
 import os
+import random
 import re
+import time
 from collections import Counter
 from typing import Optional
 
@@ -19,6 +23,7 @@ import discord
 from discord import app_commands
 
 from cards import table_png
+from persist import ActiveStore
 from moderation import Blocklist, Roles, format_duration, parse_duration
 from game import (
     COLOR_EMOJI,
@@ -40,6 +45,9 @@ GUILD_ID = os.environ.get("GUILD_ID")
 STATUS_TEXT = os.environ.get("STATUS_TEXT", "Pocho | p rules")
 OWNER_ID = int(os.environ.get("OWNER_ID", "1535614224850624554"))
 blocklist = Blocklist(os.environ.get("BLOCKLIST_FILE", "blocklist.json"))
+TURN_SECONDS = int(os.environ.get("TURN_SECONDS", "120"))
+MAX_IDLE = 2  # missed turns in a row before a player is removed
+active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(os.environ.get("ROLES_FILE", "roles.json"))
 
 ALL_CARDS = set(build_deck())
@@ -76,7 +84,7 @@ def rules_text() -> str:
         return RULES_BASE
     return RULES_BASE + (
         f"\n\n**Prefix commands:** `{PREFIX} start`, `{PREFIX} hand` (sent to your DMs), "
-        f"`{PREFIX} draw`, `{PREFIX} play red 5`, `{PREFIX} play blue skip`, "
+        f"`{PREFIX} draw`, `{PREFIX} leave`, `{PREFIX} rematch`, `{PREFIX} play red 5`, `{PREFIX} play blue skip`, "
         f"`{PREFIX} play red +2`, `{PREFIX} play wild green`, `{PREFIX} end`.\n"
         f"You can also use a dot instead, with no space: `{DOT}start`, `{DOT}play r2`, `{DOT}draw`."
     )
@@ -181,9 +189,14 @@ class Session:
         self.view: Optional[discord.ui.View] = None
         self.lock = asyncio.Lock()
         self.where = ""  # "Server #channel", for the owner's game list
+        self.timer: Optional[asyncio.Task] = None
+        self.deadline = 0.0  # unix time the current player runs out of time
+        self.turn_no = 0
+        self.idle: dict[int, int] = {}  # consecutive missed turns per player
 
 
 sessions: dict[int, Session] = {}
+last_games: dict[int, list[int]] = {}  # channel -> players of the last finished game
 bot_client: Optional[discord.Client] = None
 
 
@@ -234,6 +247,8 @@ def table_embed(s: Session) -> discord.Embed:
         count = len(g.hands[p])
         rows.append(f"{marker} <@{p}>: {count} card{'s' if count != 1 else ''}")
     e.add_field(name="Players", value="\n".join(rows), inline=False)
+    if s.deadline and not g.winner:
+        e.add_field(name="Time", value=f"Auto-draw <t:{int(s.deadline)}:R>")
     if g.pending and not g.winner:
         e.add_field(
             name=f"{emo('pocho_warning', '⚠️')} Draw penalty",
@@ -310,19 +325,80 @@ async def send_hand(s: Session, interaction: discord.Interaction) -> None:
 # Shared action runner
 # ---------------------------------------------------------------------------
 
+def cancel_clock(s: Session) -> None:
+    if s.timer is not None and s.timer is not asyncio.current_task():
+        s.timer.cancel()
+    s.timer = None
+    s.deadline = 0.0
+
+
+def start_clock(s: Session) -> None:
+    """(Re)start the turn timer for whoever is up now."""
+    cancel_clock(s)
+    if TURN_SECONDS <= 0 or s.game is None or s.game.winner is not None:
+        return
+    s.turn_no += 1
+    s.deadline = time.time() + TURN_SECONDS
+    s.timer = asyncio.create_task(turn_clock(s, s.turn_no))
+
+
+async def turn_clock(s: Session, turn_no: int) -> None:
+    try:
+        await asyncio.sleep(TURN_SECONDS)
+    except asyncio.CancelledError:
+        return
+    async with s.lock:
+        g = s.game
+        if sessions.get(s.channel_id) is not s or g is None or g.winner is not None or s.turn_no != turn_no:
+            return
+        uid = g.current
+        s.idle[uid] = s.idle.get(uid, 0) + 1
+        if s.idle[uid] >= MAX_IDLE:
+            g.remove_player(uid, "ran out of time twice in a row and was removed.")
+        else:
+            g.draw(uid)
+            g.log = f"⏰ <@{uid}> ran out of time. {g.log}"
+        await refresh(s)
+
+
+class RematchView(GuardedView):
+    """Shown under the final table: players press it to open a lobby with the same people."""
+
+    def __init__(self, channel_id: int):
+        super().__init__(timeout=None)
+        self.channel_id = channel_id
+
+    @discord.ui.button(label="Rematch", emoji="🔁", style=discord.ButtonStyle.success)
+    async def rematch(self, interaction: discord.Interaction, button: discord.ui.Button):
+        error = await start_rematch(interaction.channel, interaction.user.id)
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        self.stop()
+        await interaction.response.edit_message(view=None)
+
+
 async def refresh(s: Session) -> None:
     """Post a fresh table message at the bottom of the channel and remove the old one,
     so nobody has to scroll up to find the game."""
     g = s.game
     done = g.winner is not None
     old_message, old_view = s.message, s.view
-    new_view = None if done else TableView(s)
-    kwargs = {"embed": table_embed(s), "file": table_file(g)}
-    if new_view is not None:
-        kwargs["view"] = new_view
+    if done:
+        cancel_clock(s)
+        last_games[s.channel_id] = list(g.players)
+        new_view = RematchView(s.channel_id)
+    else:
+        start_clock(s)  # sets the deadline shown on the table
+        new_view = TableView(s)
+    kwargs = {"embed": table_embed(s), "file": table_file(g), "view": new_view}
+    if not done:  # a real message mention, so the player gets a notification
+        kwargs["content"] = f"<@{g.current}> it's your turn."
+        kwargs["allowed_mentions"] = discord.AllowedMentions(users=[discord.Object(id=g.current)])
     try:
         s.message = await old_message.channel.send(**kwargs)
         s.view = new_view
+        if not done:
+            active.set(s.channel_id, s.message.id)
         if old_view:
             old_view.stop()
         try:
@@ -331,11 +407,12 @@ async def refresh(s: Session) -> None:
             pass
     except discord.HTTPException:
         # Couldn't post a new message: fall back to updating the old one.
-        if new_view is not None:
+        if not done:
             new_view.stop()
         try:
             await old_message.edit(
-                embed=table_embed(s), attachments=[table_file(g)], view=None if done else old_view
+                embed=table_embed(s), attachments=[table_file(g)],
+                view=new_view if done else old_view,
             )
         except discord.HTTPException:
             pass
@@ -343,6 +420,7 @@ async def refresh(s: Session) -> None:
             old_view.stop()
     if done:
         sessions.pop(s.channel_id, None)
+        active.remove(s.channel_id)
 
 
 async def act(s: Session, interaction: discord.Interaction, fn, reply=None, followup=False) -> bool:
@@ -366,6 +444,7 @@ async def act(s: Session, interaction: discord.Interaction, fn, reply=None, foll
 
         g = s.game
         uid = interaction.user.id
+        s.idle.pop(uid, None)
         if isinstance(interaction, PrefixContext):
             pass  # typed command: the reposted table is the only feedback
         elif interaction.type is discord.InteractionType.application_command:
@@ -413,6 +492,7 @@ class LobbyView(GuardedView):
         s.players.remove(uid)
         if not s.players:
             sessions.pop(s.channel_id, None)
+            active.remove(s.channel_id)
             self.stop()
             return await interaction.response.edit_message(
                 content="Lobby closed.", embed=None, view=None
@@ -436,8 +516,11 @@ class LobbyView(GuardedView):
             return await interaction.response.send_message(
                 "The game has already started.", ephemeral=True
             )
-        s.game = Game(list(s.players))
+        seats = list(s.players)
+        random.shuffle(seats)  # random first player and turn order
+        s.game = Game(seats)
         s.message = interaction.message
+        start_clock(s)
         table_view = TableView(s)
         try:
             await interaction.response.edit_message(
@@ -446,6 +529,7 @@ class LobbyView(GuardedView):
         except discord.HTTPException:
             # Most likely the bot is missing Attach Files / Embed Links here.
             # Undo the start so the lobby keeps working and players can try again.
+            cancel_clock(s)
             s.game = None
             table_view.stop()
             warning = (
@@ -456,7 +540,15 @@ class LobbyView(GuardedView):
                 return await interaction.followup.send(warning, ephemeral=True)
             return await interaction.response.send_message(warning, ephemeral=True)
         s.view = table_view
+        active.set(s.channel_id, s.message.id)
         self.stop()
+        try:
+            await interaction.channel.send(
+                f"<@{s.game.current}> you go first.",
+                allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=s.game.current)]),
+            )
+        except discord.HTTPException:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -566,6 +658,7 @@ class PochoBot(discord.Client):
         intents.message_content = message_content  # needed for prefix commands
         super().__init__(intents=intents)
         self.tree = PochoTree(self)
+        self._restart_notice_done = False
 
     async def setup_hook(self):
         if GUILD_ID:
@@ -578,6 +671,9 @@ class PochoBot(discord.Client):
     async def on_ready(self):
         print(f"Logged in as {self.user} ({self.user.id})")
         await load_custom_emojis(self)
+        if not self._restart_notice_done:
+            self._restart_notice_done = True
+            await notify_restart(self)
         await self.change_presence(
             status=discord.Status.online, activity=discord.Game(name=STATUS_TEXT)
         )
@@ -591,6 +687,30 @@ class PochoBot(discord.Client):
 pocho = app_commands.Group(
     name="pocho", description="Play Pocho, an Uno-style card game", guild_only=True
 )
+
+
+async def notify_restart(client: discord.Client) -> None:
+    """Games don't survive a restart. Tell the channels that had one, and clear the dead buttons."""
+    for cid, mid in list(active.data.items()):
+        if cid in sessions:
+            continue
+        try:
+            channel = client.get_channel(cid) or await client.fetch_channel(cid)
+            try:
+                old = await channel.fetch_message(mid)
+                await old.edit(
+                    content="🔄 This game ended because the bot restarted.",
+                    embed=None, attachments=[], view=None,
+                )
+            except discord.HTTPException:
+                pass
+            await channel.send(
+                "🔄 The bot restarted, so the game here ended. "
+                f"Start a new one with `/pocho start` or `{PREFIX} start`."
+            )
+        except discord.HTTPException:
+            continue
+    active.clear()
 
 
 def make_client(message_content: bool) -> PochoBot:
@@ -616,18 +736,21 @@ async def no_game(interaction: discord.Interaction) -> None:
     )
 
 
-async def open_lobby(channel, user_id: int) -> Optional[str]:
+async def open_lobby(channel, user_id: int, players: Optional[list[int]] = None) -> Optional[str]:
     """Open a lobby in `channel`. Returns an error message, or None on success."""
     cid = channel.id
     if cid in sessions:
         return f"There's already a lobby or game in this channel. Use /pocho end to close it."
     s = Session(user_id, cid)
+    if players:
+        s.players = list(players)[:MAX_PLAYERS]
     guild = getattr(channel, "guild", None)
     s.where = f"{getattr(guild, 'name', '?')} #{getattr(channel, 'name', cid)}"
     sessions[cid] = s
     try:
         s.view = LobbyView(s)
         s.message = await channel.send(embed=lobby_embed(s), view=s.view)
+        active.set(cid, s.message.id)
     except discord.HTTPException:
         sessions.pop(cid, None)
         return (
@@ -640,6 +763,8 @@ async def open_lobby(channel, user_id: int) -> Optional[str]:
 async def end_session(s: Session) -> None:
     async with s.lock:
         sessions.pop(s.channel_id, None)
+        active.remove(s.channel_id)
+        cancel_clock(s)
         if s.view:
             s.view.stop()
         try:
@@ -648,7 +773,7 @@ async def end_session(s: Session) -> None:
             pass
 
 
-async def remove_from_session(s: Session, uid: int) -> bool:
+async def remove_from_session(s: Session, uid: int, why: Optional[str] = None) -> bool:
     """Take a player out of a lobby or running game. Returns True if they were in it."""
     async with s.lock:
         if sessions.get(s.channel_id) is not s:
@@ -660,6 +785,7 @@ async def remove_from_session(s: Session, uid: int) -> bool:
             try:
                 if not s.players:
                     sessions.pop(s.channel_id, None)
+                    active.remove(s.channel_id)
                     if s.view:
                         s.view.stop()
                     await s.message.edit(content="Lobby closed.", embed=None, view=None)
@@ -671,9 +797,13 @@ async def remove_from_session(s: Session, uid: int) -> bool:
                 pass
             return True
         try:
-            s.game.remove_player(uid)
+            if why:
+                s.game.remove_player(uid, why)
+            else:
+                s.game.remove_player(uid)
         except GameError:
             return False
+        s.idle.pop(uid, None)
         await refresh(s)
         return True
 
@@ -709,6 +839,45 @@ async def end_cmd(interaction: discord.Interaction):
         )
     await end_session(s)
     await interaction.response.send_message("Ended.", ephemeral=True)
+
+
+async def start_rematch(channel, uid: int) -> Optional[str]:
+    """Open a lobby with the players of the last finished game. Returns an error or None."""
+    players = last_games.get(channel.id)
+    if not players:
+        return "There's no finished game here to rematch."
+    if uid not in players:
+        return "Only players from that game can start a rematch."
+    if channel.id in sessions:
+        return "There's already a lobby or game in this channel."
+    ordered = [uid] + [p for p in players if p != uid and block_message(p) is None]
+    error = await open_lobby(channel, uid, ordered)
+    if error is None:
+        last_games.pop(channel.id, None)
+    return error
+
+
+async def leave_channel_game(channel_id: int, uid: int) -> Optional[str]:
+    """Remove `uid` from this channel's lobby or game. Returns an error or None."""
+    s = sessions.get(channel_id)
+    if s is None:
+        return "There's no Pocho lobby or game here."
+    if not await remove_from_session(s, uid, "left the game."):
+        return "You're not in this game."
+    return None
+
+
+@pocho.command(name="leave", description="Leave the lobby or game in this channel")
+async def leave_cmd(interaction: discord.Interaction):
+    error = await leave_channel_game(interaction.channel_id, interaction.user.id)
+    await interaction.response.send_message(error or "You left.", ephemeral=True)
+
+
+@pocho.command(name="rematch", description="Open a new lobby with the players of the last game")
+async def rematch_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    error = await start_rematch(interaction.channel, interaction.user.id)
+    await interaction.followup.send(error or "Rematch lobby opened!", ephemeral=True)
 
 
 @pocho.command(name="rules", description="Show the Pocho rules")
@@ -798,7 +967,9 @@ async def draw_cmd(interaction: discord.Interaction):
 PREFIX_RE = re.compile(
     rf"^(?:{re.escape(PREFIX)}\s+|{re.escape(DOT)}\s*)(\w+)\s*(.*)$", re.IGNORECASE | re.DOTALL
 )
-PREFIX_COMMANDS = {"start", "end", "rules", "help", "hand", "play", "draw", "commands"}
+PREFIX_COMMANDS = {
+    "start", "end", "rules", "help", "hand", "play", "draw", "commands", "leave", "rematch",
+}
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake",
@@ -864,11 +1035,13 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX} play red 5`: play a card (`{PREFIX} play blue skip`, `{PREFIX} play red +2`, "
         f"`{PREFIX} play wild green`)\n"
         f"`{PREFIX} draw`: draw a card (ends your turn)\n"
+        f"`{PREFIX} leave`: leave the lobby or game\n"
+        f"`{PREFIX} rematch`: after a game, open a lobby with the same players\n"
         f"`{PREFIX} end`: end the game (host or moderator)\n"
         f"`{PREFIX} rules`: show the rules\n"
         f"`{PREFIX} commands`: show this list\n"
         "Slash commands: `/pocho start`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
-        "`/pocho rules`, `/pocho end`."
+        "`/pocho leave`, `/pocho rematch`, `/pocho rules`, `/pocho end`."
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -1093,6 +1266,13 @@ async def handle_prefix(message: discord.Message) -> bool:
         await handle_owner(message, command, rest)
     elif command == "commands":
         await reply_temp(message, commands_text(uid))
+    elif command == "leave":
+        error = await leave_channel_game(cid, uid)
+        await reply_temp(message, error or "You left the game.")
+    elif command == "rematch":
+        error = await start_rematch(message.channel, uid)
+        if error:
+            await reply_temp(message, error)
     elif command in ("rules", "help"):
         await send_public(message, rules_text())
     elif command == "start":
