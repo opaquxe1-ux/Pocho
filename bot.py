@@ -32,6 +32,7 @@ from cards import table_png
 from backup import Backup, BackupError
 from history import GameHistory
 from persist import ActiveStore
+from matchmaking import START_AFTER, Entry, Queue
 from ranked import (
     DONATE_SECONDS, RANKED_DECKS, RANKED_HAND_SIZE, RANKED_MAX_PLAYERS, RANKED_MIN_PLAYERS,
     RANKED_POCHO_PENALTY, RANKED_POCHO_SECONDS, RANKED_TURN_SECONDS, RANKS, RATING_NAME,
@@ -164,6 +165,15 @@ def rules_embed() -> discord.Embed:
         inline=False,
     )
     e.add_field(
+        name="Cross-server matchmaking",
+        value=(
+            f"`{PREFIX} queue` (or `/pocho queue`) in any channel. Players from any server with a "
+            f"similar {RATING_NAME} are matched, 2 to {RANKED_MAX_PLAYERS}. Everyone sees the same live "
+            f"table in their own channel and plays from there. `{PREFIX} unqueue` cancels."
+        ),
+        inline=False,
+    )
+    e.add_field(
         name="Taking your turn",
         value=(
             "Use the buttons under the table, or `/pocho hand`, `/pocho play` and `/pocho draw`."
@@ -284,6 +294,10 @@ class Session:
         self.turn_no = 0
         self.idle: dict[int, int] = {}  # consecutive missed turns per player
         self.ranked = False  # ranked lobbies and games have fixed rules
+        self.cross = False  # a cross-server match: the table is mirrored in several channels
+        self.mirror_slots: list[tuple[discord.Message, Optional[discord.ui.View]]] = []  # other channels
+        self.home: dict[int, int] = {}  # cross-server: player -> channel they queued from
+        self.names: dict[int, str] = {}  # cross-server: player -> display name
         self.excused: set[int] = set()  # removed by the owner: no Elo change
         self.donation: Optional["Donation"] = None  # a missed-Pocho card donation in progress
         self.rating_result: dict[int, tuple[int, int]] = {}  # user -> (old Elo, new Elo)
@@ -315,6 +329,7 @@ class Donation:
         self.task: Optional[asyncio.Task] = None
         self.message: Optional[discord.Message] = None
         self.view: Optional[discord.ui.View] = None
+        self.slots: list[tuple[discord.Message, discord.ui.View]] = []  # one per channel
 
 
 sessions: dict[int, Session] = {}
@@ -322,6 +337,39 @@ last_call_rule: dict[int, bool] = {}  # channel -> last game's call setting, kep
 last_ranked: dict[int, bool] = {}  # channel -> was the last game ranked
 last_games: dict[int, list[int]] = {}  # channel -> players of the last finished game
 bot_client: Optional[discord.Client] = None
+queue = Queue()  # the cross-server ranked queue
+MENTION = re.compile(r"<@!?(\d+)>")
+
+
+def all_slots(s: Session) -> list[tuple[discord.Message, Optional[discord.ui.View]]]:
+    """The table message in every channel the game is shown in (just one, unless cross-server)."""
+    return [(s.message, s.view)] + list(s.mirror_slots)
+
+
+def unregister(s: Session) -> None:
+    """Forget a finished or closed session in every channel it was registered in."""
+    for cid in [k for k, v in sessions.items() if v is s]:
+        sessions.pop(cid, None)
+        active.remove(cid)
+    active.remove(s.channel_id)
+
+
+def slot_text(s: Session, text: str, channel_id) -> str:
+    """Cross-server: mention only players whose server this is; show names for the rest."""
+    if not s.cross:
+        return text
+
+    def swap(m):
+        uid = int(m.group(1))
+        if s.home.get(uid) == channel_id:
+            return m.group(0)
+        return f"**{s.names.get(uid, 'a player')}**"
+
+    return MENTION.sub(swap, text)
+
+
+def slot_users(s: Session, ids, channel_id) -> list:
+    return [discord.Object(id=i) for i in ids if not s.cross or s.home.get(i) == channel_id]
 
 
 # ---------------------------------------------------------------------------
@@ -437,6 +485,10 @@ def table_embed(s: Session) -> discord.Embed:
             value=f"+{g.pending}. Stack a draw card or draw them.",
             inline=False,
         )
+    if s.cross:  # players from other servers may not show as mentions, so use their names
+        e.description = slot_text(s, e.description or "", None)
+        for i, f in enumerate(list(e.fields)):
+            e.set_field_at(i, name=f.name, value=slot_text(s, f.value, None), inline=f.inline)
     return e
 
 
@@ -553,18 +605,22 @@ def sync_calls(s: Session, actor: Optional[int] = None) -> None:
 
 
 async def edit_table(s: Session) -> None:
-    try:
-        await s.message.edit(embed=table_embed(s))
-    except discord.HTTPException:
-        pass
+    for message, _view in all_slots(s):
+        try:
+            await message.edit(embed=table_embed(s))
+        except discord.HTTPException:
+            pass
 
 
 async def announce(s: Session, text: str, ping: Optional[int] = None) -> None:
-    mentions = discord.AllowedMentions(users=[discord.Object(id=ping)]) if ping else discord.AllowedMentions.none()
-    try:
-        await s.message.channel.send(text, allowed_mentions=mentions)
-    except discord.HTTPException:
-        pass
+    for message, _view in all_slots(s):
+        cid = message.channel.id if s.cross else None
+        users = slot_users(s, [ping], cid) if ping else []
+        mentions = discord.AllowedMentions(users=users) if users else discord.AllowedMentions.none()
+        try:
+            await message.channel.send(slot_text(s, text, cid), allowed_mentions=mentions)
+        except discord.HTTPException:
+            pass
 
 
 async def pocho_clock(s: Session, uid: int) -> None:
@@ -624,7 +680,6 @@ async def ranked_penalty(s: Session, uid: int) -> None:
     cancel_clock(s)  # the game is paused until the other players answer
     d = Donation(uid, asked, deck_n)
     s.donation = d
-    d.view = DonateView(s, d)
     text = (
         f"<@{uid}> didn't say **Pocho** in time! They draw {deck_n} card{'s' if deck_n != 1 else ''} "
         f"from the deck.\n"
@@ -632,16 +687,24 @@ async def ranked_penalty(s: Session, uid: int) -> None:
         + f": you can each give them **one card of your choice**, or keep your cards and they "
         f"draw from the deck instead. You have {DONATE_SECONDS} seconds. The game is paused."
     )
-    try:
-        d.message = await s.message.channel.send(
-            text, view=d.view,
-            allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=p) for p in [uid] + asked]),
-        )
-    except discord.HTTPException:
+    for message, _view in all_slots(s):
+        cid = message.channel.id if s.cross else None
+        view = DonateView(s, d)
+        try:
+            sent = await message.channel.send(
+                slot_text(s, text, cid), view=view,
+                allowed_mentions=discord.AllowedMentions(users=slot_users(s, [uid] + asked, cid)),
+            )
+        except discord.HTTPException:
+            view.stop()
+            continue
+        d.slots.append((sent, view))
+    if not d.slots:
         s.donation = None
         g.penalize(uid, len(asked))  # couldn't ask anyone: all from the deck
         await edit_table(s)
         return
+    d.message, d.view = d.slots[0]
     d.task = asyncio.create_task(donation_timeout(s, d))
     await edit_table(s)
 
@@ -674,20 +737,21 @@ async def finish_donation(s: Session, d: Donation, do_refresh: bool) -> None:
     if d.given:
         text += " plus a card from " + ", ".join(f"<@{p}>" for p in d.given)
     text += "."
-    await close_donation_message(d, text)
+    await close_donation_message(d, slot_text(s, text, None) if s.cross else text)
     if do_refresh and g is not None and g.winner is None:
         sync_calls(s)
         await refresh(s)
 
 
 async def close_donation_message(d: Donation, text: str) -> None:
-    if d.view is not None:
-        d.view.stop()
-    if d.message is not None:
-        try:
-            await d.message.edit(content=text, view=None, allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            pass
+    for message, view in d.slots or [(d.message, d.view)]:
+        if view is not None:
+            view.stop()
+        if message is not None:
+            try:
+                await message.edit(content=text, view=None, allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                pass
 
 
 async def cancel_donation(s: Session, text: str = "The card donation was cancelled.") -> None:
@@ -827,55 +891,65 @@ def apply_ranked_result(s: Session) -> None:
 
 async def refresh(s: Session) -> None:
     """Post a fresh table message at the bottom of the channel and remove the old one,
-    so nobody has to scroll up to find the game."""
+    so nobody has to scroll up to find the game. Cross-server games do this in every channel."""
     g = s.game
     done = g.winner is not None
-    old_message, old_view = s.message, s.view
+    slots = all_slots(s)
     if done:
         cancel_clock(s)
-        last_games[s.channel_id] = list(g.players)
-        last_call_rule[s.channel_id] = s.call_rule
+        if not s.cross:  # cross-server matches have no rematch
+            last_games[s.channel_id] = list(g.players)
+            last_call_rule[s.channel_id] = s.call_rule
+            last_ranked[s.channel_id] = s.ranked
         cancel_calls(s)
         await cancel_donation(s)
-        last_ranked[s.channel_id] = s.ranked
         if s.ranked:
             apply_ranked_result(s)
         history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at)
-        new_view = RematchView(s.channel_id)
     else:
         start_clock(s)  # sets the deadline shown on the table
-        new_view = TableView(s)
-    kwargs = {"embed": table_embed(s), "file": table_file(g), "view": new_view}
-    if not done:  # a real message mention, so the player gets a notification
-        kwargs["content"] = f"<@{g.current}> it's your turn."
-        kwargs["allowed_mentions"] = discord.AllowedMentions(users=[discord.Object(id=g.current)])
-    try:
-        s.message = await old_message.channel.send(**kwargs)
-        s.view = new_view
-        if not done:
-            active.set(s.channel_id, s.message.id)
-        if old_view:
-            old_view.stop()
+    new_slots = []
+    for index, (old_message, old_view) in enumerate(slots):
+        if done:
+            new_view = None if s.cross else RematchView(s.channel_id)
+        else:
+            new_view = TableView(s)
+        kwargs = {"embed": table_embed(s), "file": table_file(g)}
+        if new_view is not None:
+            kwargs["view"] = new_view
+        # a real message mention, so the player gets a notification (in their own server)
+        if not done and (not s.home or s.home.get(g.current) == old_message.channel.id):
+            kwargs["content"] = f"<@{g.current}> it's your turn."
+            kwargs["allowed_mentions"] = discord.AllowedMentions(users=[discord.Object(id=g.current)])
         try:
-            await old_message.delete()
+            sent = await old_message.channel.send(**kwargs)
+            if not done:
+                active.set(s.channel_id if index == 0 else old_message.channel.id, sent.id)
+            if old_view:
+                old_view.stop()
+            try:
+                await old_message.delete()
+            except discord.HTTPException:
+                pass
+            new_slots.append((sent, new_view))
         except discord.HTTPException:
-            pass
-    except discord.HTTPException:
-        # Couldn't post a new message: fall back to updating the old one.
-        if not done:
-            new_view.stop()
-        try:
-            await old_message.edit(
-                embed=table_embed(s), attachments=[table_file(g)],
-                view=new_view if done else old_view,
-            )
-        except discord.HTTPException:
-            pass
-        if done and old_view:
-            old_view.stop()
+            # Couldn't post a new message: fall back to updating the old one.
+            if not done and new_view is not None:
+                new_view.stop()
+            try:
+                await old_message.edit(
+                    embed=table_embed(s), attachments=[table_file(g)],
+                    view=new_view if done else old_view,
+                )
+            except discord.HTTPException:
+                pass
+            if done and old_view:
+                old_view.stop()
+            new_slots.append((old_message, new_view if done else old_view))
+    s.message, s.view = new_slots[0]
+    s.mirror_slots = new_slots[1:]
     if done:
-        sessions.pop(s.channel_id, None)
-        active.remove(s.channel_id)
+        unregister(s)
 
 
 async def act(s: Session, interaction: discord.Interaction, fn, reply=None, followup=False) -> bool:
@@ -977,8 +1051,7 @@ class LobbyView(GuardedView):
             return await interaction.response.send_message("You're not in the lobby.", ephemeral=True)
         s.players.remove(uid)
         if not s.players:
-            sessions.pop(s.channel_id, None)
-            active.remove(s.channel_id)
+            unregister(s)
             self.stop()
             return await interaction.response.edit_message(
                 content="Lobby closed.", embed=None, view=None
@@ -1162,6 +1235,7 @@ class PochoBot(discord.Client):
         if not self._restart_notice_done:
             self._restart_notice_done = True
             await notify_restart(self)
+            asyncio.create_task(matchmaker_loop())
             if backup.enabled:
                 asyncio.create_task(backup_loop())
             else:
@@ -1253,6 +1327,8 @@ async def open_lobby(
     cid = channel.id
     if cid in sessions:
         return f"There's already a lobby or game in this channel. Use /pocho end to close it."
+    if queue.get(user_id):
+        return f"You're in the ranked queue. Leave it first with `{PREFIX} unqueue`."
     s = Session(user_id, cid)
     s.ranked = ranked
     s.call_rule = True if ranked else (call_rule and POCHO_SECONDS > 0)
@@ -1277,19 +1353,19 @@ async def open_lobby(
 
 async def end_session(s: Session) -> None:
     async with s.lock:
-        sessions.pop(s.channel_id, None)
-        active.remove(s.channel_id)
+        unregister(s)
         cancel_clock(s)
         cancel_calls(s)
         await cancel_donation(s)
         if s.game is not None and s.game.winner is None:
             history.record(s.guild_id, s.channel_id, s.start_players, None, s.started_at)
-        if s.view:
-            s.view.stop()
-        try:
-            await s.message.edit(content="🛑 Pocho game ended.", embed=None, attachments=[], view=None)
-        except discord.HTTPException:
-            pass
+        for message, view in all_slots(s):
+            if view:
+                view.stop()
+            try:
+                await message.edit(content="🛑 Pocho game ended.", embed=None, attachments=[], view=None)
+            except discord.HTTPException:
+                pass
 
 
 async def remove_from_session(
@@ -1305,8 +1381,7 @@ async def remove_from_session(
             s.players.remove(uid)
             try:
                 if not s.players:
-                    sessions.pop(s.channel_id, None)
-                    active.remove(s.channel_id)
+                    unregister(s)
                     if s.view:
                         s.view.stop()
                     await s.message.edit(content="Lobby closed.", embed=None, view=None)
@@ -1336,7 +1411,8 @@ async def remove_from_session(
 
 async def remove_everywhere(uid: int) -> int:
     count = 0
-    for s in list(sessions.values()):
+    queue.remove(uid)
+    for s in list({id(x): x for x in sessions.values()}.values()):
         if await remove_from_session(s, uid, excused=True):
             count += 1
     return count
@@ -1370,6 +1446,10 @@ async def end_cmd(interaction: discord.Interaction):
     if s is None:
         return await interaction.response.send_message(
             "There's no Pocho lobby or game here.", ephemeral=True
+        )
+    if s.cross and interaction.user.id != OWNER_ID:
+        return await interaction.response.send_message(
+            "A cross-server match can't be ended from one server. Leave it with /pocho leave.", ephemeral=True
         )
     if (
         interaction.user.id not in (s.host, OWNER_ID)
@@ -1435,6 +1515,8 @@ async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
             return "A game is already running here. Wait for it to finish, then join the next lobby."
         if uid in s.players:
             return "You're already in the lobby."
+        if queue.get(uid):
+            return f"You're in the ranked queue. Leave it first with `{PREFIX} unqueue`."
         if len(s.players) >= s.max_players:
             return "The lobby is full."
         s.players.append(uid)
@@ -1545,6 +1627,140 @@ async def rankedlb_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(ranked_leaderboard_text(), allowed_mentions=discord.AllowedMentions.none())
 
 
+def in_any_session(uid: int) -> bool:
+    return any(uid in x.players for x in {id(v): v for v in sessions.values()}.values())
+
+
+def join_queue(channel, uid: int, name: str) -> str:
+    """Add a player to the cross-server ranked queue. Returns the message to show."""
+    if channel.id in sessions:
+        return "❌ There's already a lobby or game in this channel. Search from another channel."
+    if in_any_session(uid):
+        return "❌ You're already in a lobby or game."
+    if queue.get(uid):
+        return f"❌ You're already searching. Cancel with `{PREFIX} unqueue`."
+    elo = ratings.elo(uid)
+    queue.add(Entry(uid, elo, channel, channel.id, name, time.time()))
+    return (
+        f"🔎 <@{uid}> is searching for a ranked match ({ratings.rank_name(uid)}, {elo} {RATING_NAME}). "
+        f"{len(queue)} in the queue. It starts when 2+ players with a similar rating are found "
+        f"(after {START_AFTER}s, or at once with {RANKED_MAX_PLAYERS}). Cancel with `{PREFIX} unqueue`."
+    )
+
+
+def leave_queue(uid: int) -> str:
+    return "✅ You left the ranked queue." if queue.remove(uid) else "You're not in the ranked queue."
+
+
+async def notify_entry(entry: Entry, text: str) -> None:
+    try:
+        await entry.channel.send(text, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=entry.uid)]))
+    except (discord.HTTPException, AttributeError):
+        pass
+
+
+async def start_cross_match(group: list[Entry]) -> Optional[Session]:
+    """Start a ranked match for players found by the queue; the table is shown in each of their
+    channels. Returns the session, or None if it couldn't start."""
+    ready = []
+    for e in group:
+        if e.channel_id in sessions or in_any_session(e.uid):
+            await notify_entry(e, f"<@{e.uid}> your ranked search was cancelled because this channel or you are busy with a game. Search again with `{PREFIX} queue`.")
+        else:
+            ready.append(e)
+    if len(ready) < 2:
+        for e in ready:
+            queue.add(e)
+        return None
+    seats = [e.uid for e in ready]
+    random.shuffle(seats)  # random first player and turn order
+    s = Session(0, ready[0].channel_id)  # nobody is the host of a cross-server match
+    s.ranked = s.cross = s.call_rule = True
+    s.players = list(seats)
+    s.where = "Cross-server match"
+    s.names = {e.uid: e.name for e in ready}
+    s.home = {e.uid: e.channel_id for e in ready}
+    s.game = make_game(s, seats)
+    s.start_players = list(seats)
+    s.started_at = time.time()
+    channels = {}
+    for e in ready:
+        channels.setdefault(e.channel_id, e.channel)
+    for cid in channels:
+        sessions[cid] = s
+    start_clock(s)
+    posted: list[tuple[discord.Message, discord.ui.View]] = []
+    first = s.game.current
+    try:
+        for cid, channel in channels.items():
+            here = [e.uid for e in ready if e.channel_id == cid]
+            view = TableView(s)
+            content = (
+                "**Ranked match found!** " + " ".join(f"<@{u}>" for u in here)
+                + f" you're playing {len(seats)} players across servers. "
+                + slot_text(s, f"<@{first}> goes first.", cid)
+            )
+            sent = await channel.send(
+                content=content, embed=table_embed(s), file=table_file(s.game), view=view,
+                allowed_mentions=discord.AllowedMentions(users=slot_users(s, here, cid)),
+            )
+            posted.append((sent, view))
+    except discord.HTTPException:
+        cancel_clock(s)
+        unregister(s)
+        for sent, view in posted:
+            view.stop()
+            try:
+                await sent.delete()
+            except discord.HTTPException:
+                pass
+        worked = {m.channel.id for m, _ in posted}
+        for e in ready:
+            if e.channel_id in worked:
+                queue.add(e)
+        return None
+    s.message, s.view = posted[0]
+    s.mirror_slots = posted[1:]
+    for sent, _view in posted:
+        active.set(sent.channel.id, sent.id)
+    return s
+
+
+async def matchmaker_tick(now: Optional[float] = None) -> None:
+    now = time.time() if now is None else now
+    for e in queue.expired(now):
+        await notify_entry(e, f"<@{e.uid}> no match was found, so your ranked search ended. Search again with `{PREFIX} queue`.")
+    while True:
+        group = queue.find_match(now)
+        if not group:
+            return
+        for e in group:
+            queue.remove(e.uid)
+        await start_cross_match(group)
+        if all(queue.get(e.uid) for e in group):  # nothing started and everyone is back: stop for now
+            return
+
+
+async def matchmaker_loop() -> None:
+    while True:
+        await asyncio.sleep(3)
+        try:
+            await matchmaker_tick()
+        except Exception as err:  # keep matching no matter what
+            print("Matchmaking error:", type(err).__name__)
+
+
+@pocho.command(name="queue", description="Search for a ranked match against players from any server")
+async def queue_cmd(interaction: discord.Interaction):
+    text = join_queue(interaction.channel, interaction.user.id, interaction.user.display_name)
+    await interaction.response.send_message(text, ephemeral=text.startswith("❌"))
+
+
+@pocho.command(name="unqueue", description="Stop searching for a ranked match")
+async def unqueue_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(leave_queue(interaction.user.id), ephemeral=True)
+
+
 async def start_or_open(channel, uid: int) -> tuple[Optional[str], str]:
     """`start`: opens a lobby, or (when typed again by the host) starts the game.
     Returns (error, what_happened) where what_happened is "lobby" or "started"."""
@@ -1612,6 +1828,8 @@ async def leave_channel_game(channel_id: int, uid: int) -> Optional[str]:
     """Remove `uid` from this channel's lobby or game. Returns an error or None."""
     s = sessions.get(channel_id)
     if s is None:
+        if queue.remove(uid):
+            return None
         return "There's no Pocho lobby or game here."
     if not await remove_from_session(s, uid, "left the game."):
         return "You're not in this game."
@@ -1763,6 +1981,7 @@ PREFIX_RE = re.compile(
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
+    "queue", "unqueue",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -1872,13 +2091,14 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX} stats` (or `{PREFIX} stats @user`), `{PREFIX} leaderboard` (`{PREFIX} lb`), "
         f"`{PREFIX} history`: wins, top players, recent games\n"
         f"`{PREFIX} ranked`: open a ranked lobby (fixed rules, {RATING_NAME} and ranks)\n"
+        f"`{PREFIX} queue`: search for a ranked match against players from any server (`{PREFIX} unqueue` cancels)\n"
         f"`{PREFIX} rank` (or `{PREFIX} rank @user`), `{PREFIX} rlb`: your rank, and the global ranked leaderboard\n"
         f"`{PREFIX} rematch`: after a game, open a lobby with the same players\n"
         f"`{PREFIX} end`: end the game (host or moderator)\n"
         f"`{PREFIX} rules`: show the rules\n"
         f"`{PREFIX} commands`: show this list\n"
         "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
-        "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
+        "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -2046,7 +2266,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
 
     if command == "games":
         lines = []
-        for s in sessions.values():
+        for s in {id(x): x for x in sessions.values()}.values():
             state = f"{len(s.game.players)} playing" if s.game else f"lobby, {len(s.players)} joined"
             lines.append(f"`{s.channel_id}` {s.where or 'unknown'}: {state}")
         return await say(short_list(lines) if lines else "No games or lobbies are running.", 30)
@@ -2252,6 +2472,10 @@ async def handle_prefix(message: discord.Message) -> bool:
                 f"are in, the host types `{PREFIX} start` again."
             ),
         )
+    elif command == "queue":
+        await send_public(message, join_queue(message.channel, uid, getattr(message.author, "display_name", str(uid))))
+    elif command == "unqueue":
+        await reply_temp(message, leave_queue(uid))
     elif command == "rank":
         target = parse_user(rest.split()[0]) if rest.split() else uid
         await reply_temp(message, rank_text(target) if target else "❌ Say who: a mention or a user ID, or leave it empty for yourself.")
@@ -2275,6 +2499,8 @@ async def handle_prefix(message: discord.Message) -> bool:
         s = sessions.get(target)
         if s is None:
             await reply_temp(message, "There's no Pocho lobby or game there." if target != cid else "There's no Pocho lobby or game here.")
+        elif s.cross and uid != OWNER_ID and not (getattr(message, "owner_proxy", False) is True):
+            await reply_temp(message, f"A cross-server match can't be ended from one server. Leave it with `{PREFIX} leave`.")
         elif (
             uid not in (s.host, OWNER_ID)
             and not (getattr(message, "owner_proxy", False) is True)
