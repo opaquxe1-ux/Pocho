@@ -1217,7 +1217,10 @@ OWNER_HELP = (
     f"`{PREFIX} addwin @user 3`, `{PREFIX} addloss @user 2`: add wins or losses (negative numbers remove them)\n"
     f"`{PREFIX} resetstats @user`: wipe their stats in this server\n"
     f"`{PREFIX} backup`: back up the bans, roles and game history to GitHub right now\n"
-    f"`{PREFIX} commands`: the normal commands, `{PREFIX} oc` or `{PREFIX} owner commands`: this list\n"
+    f"`{PREFIX} commands`: the normal commands (for everyone)\n"
+    f"`{PREFIX} oc` (same as `{PREFIX} owner commands`): DM you this list\n"
+    f"`{PREFIX} oc v`: show this list in the server for everyone to see\n"
+    f"`{PREFIX} oc dm @user`: DM this list to someone else\n"
     "You can use a mention or a plain user ID everywhere."
 )
 
@@ -1282,16 +1285,65 @@ async def handle_emoji(message, command, tokens, say) -> None:
             pass
 
 
+def split_message(text: str, limit: int = 1900) -> list[str]:
+    """Cut text into Discord-sized pieces at line breaks."""
+    chunks, current = [], ""
+    for line in text.split("\n"):
+        if current and len(current) + len(line) + 1 > limit:
+            chunks.append(current)
+            current = ""
+        current = f"{current}\n{line}" if current else line
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+async def send_owner_help(message, args, say) -> None:
+    """P oc: DM the owner the list. P oc v: post it here. P oc dm @user: DM it to them."""
+    mode = args[0].lower() if args else "me"
+    pieces = split_message(OWNER_HELP)
+    if mode in ("v", "visible", "here", "show"):
+        for piece in pieces:
+            await send_public(message, piece)
+        return
+    if mode == "dm":
+        target = OWNER_ID
+        if len(args) > 1:
+            target = parse_user(args[1])
+            if target is None:
+                return await say(f"❌ Say who: `{PREFIX} oc dm @user`, or `{PREFIX} oc dm` for yourself.")
+    elif mode == "me":
+        target = OWNER_ID
+    else:
+        return await say(f"❌ Use `{PREFIX} oc` (DM you), `{PREFIX} oc v` (show here) or `{PREFIX} oc dm @user`.")
+    try:
+        if target == message.author.id:
+            user = message.author
+        elif bot_client is not None:
+            user = await bot_client.fetch_user(target)
+        else:
+            return await say("❌ The bot isn't ready yet.")
+        for piece in pieces:
+            await user.send(piece)
+    except discord.HTTPException:
+        return await say(
+            "❌ I couldn't DM that person. They need DMs from server members turned on, "
+            f"or use `{PREFIX} oc v` to show it here."
+        )
+    await say("📬 Sent to your DMs." if target == message.author.id else f"📬 Sent to <@{target}>'s DMs.")
+
+
 async def handle_owner(message: discord.Message, command: str, rest: str) -> None:
     cid = message.channel.id
     tokens = rest.split()
     # Every reply stays in the channel.
     say = lambda text, seconds=None: reply_temp(message, text)  # noqa: E731
 
-    if command == "oc" or (command == "owner" and tokens[:1] in ([], ["commands"])):
-        return await say(OWNER_HELP)
-    if command == "owner":
-        return await say(f"❌ Did you mean `{PREFIX} owner commands`?")
+    if command == "oc" or command == "owner":
+        args = tokens[1:] if (command == "owner" and tokens[:1] == ["commands"]) else tokens
+        if command == "owner" and tokens[:1] != ["commands"] and tokens:
+            return await say(f"❌ Did you mean `{PREFIX} owner commands`?")
+        return await send_owner_help(message, args, say)
 
     if command == "bans":
         lines = []
