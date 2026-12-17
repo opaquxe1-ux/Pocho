@@ -7,6 +7,7 @@ Environment variables:
 import asyncio
 import io
 import os
+import re
 from collections import Counter
 from typing import Optional
 
@@ -24,6 +25,7 @@ from game import (
     Game,
     GameError,
     build_deck,
+    parse_card,
     sort_key,
 )
 
@@ -39,7 +41,7 @@ EMBED_COLORS = {
     "B": discord.Color.blue(),
 }
 
-RULES_TEXT = (
+RULES_BASE = (
     "**Pocho rules**\n"
     "Match the top card by color or by number/symbol. Wilds can be played anytime.\n\n"
     "🚫 **Skip**: next player loses their turn.\n"
@@ -53,6 +55,19 @@ RULES_TEXT = (
     "**Two ways to play:** use the buttons under the table, or the slash commands "
     "`/pocho hand`, `/pocho play` and `/pocho draw`."
 )
+
+PREFIX = "p"
+prefix_enabled = False  # set at startup, depending on the Message Content intent
+
+
+def rules_text() -> str:
+    if not prefix_enabled:
+        return RULES_BASE
+    return RULES_BASE + (
+        f"\n\n**Prefix commands:** `{PREFIX} start`, `{PREFIX} hand` (sent to your DMs), "
+        f"`{PREFIX} draw`, `{PREFIX} play red 5`, `{PREFIX} play blue skip`, "
+        f"`{PREFIX} play red +2`, `{PREFIX} play wild green`, `{PREFIX} end`."
+    )
 
 
 class Session:
@@ -428,8 +443,10 @@ class ColorView(discord.ui.View):
 # ---------------------------------------------------------------------------
 
 class PochoBot(discord.Client):
-    def __init__(self):
-        super().__init__(intents=discord.Intents.default())
+    def __init__(self, message_content: bool = False):
+        intents = discord.Intents.default()
+        intents.message_content = message_content  # needed for prefix commands
+        super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
 
     async def setup_hook(self):
@@ -443,17 +460,30 @@ class PochoBot(discord.Client):
     async def on_ready(self):
         print(f"Logged in as {self.user} ({self.user.id})")
 
+    async def on_message(self, message: discord.Message):
+        if message.author.bot or message.guild is None or not message.content:
+            return
+        await handle_prefix(message)
 
-client = PochoBot()
+
 pocho = app_commands.Group(
     name="pocho", description="Play Pocho, an Uno-style card game", guild_only=True
 )
-client.tree.add_command(pocho)
+
+
+def make_client(message_content: bool) -> PochoBot:
+    client = PochoBot(message_content)
+    client.tree.add_command(pocho)
+    return client
+
+
+def running_game_in(channel_id: int) -> Optional[Session]:
+    s = sessions.get(channel_id)
+    return s if (s is not None and s.game is not None) else None
 
 
 def running_game(interaction: discord.Interaction) -> Optional[Session]:
-    s = sessions.get(interaction.channel_id)
-    return s if (s is not None and s.game is not None) else None
+    return running_game_in(interaction.channel_id)
 
 
 async def no_game(interaction: discord.Interaction) -> None:
@@ -462,28 +492,41 @@ async def no_game(interaction: discord.Interaction) -> None:
     )
 
 
-@pocho.command(name="start", description="Open a lobby for a new Pocho game in this channel")
-async def start_cmd(interaction: discord.Interaction):
-    cid = interaction.channel_id
+async def open_lobby(channel, user_id: int) -> Optional[str]:
+    """Open a lobby in `channel`. Returns an error message, or None on success."""
+    cid = channel.id
     if cid in sessions:
-        return await interaction.response.send_message(
-            "There's already a lobby or game in this channel. Use /pocho end to close it.",
-            ephemeral=True,
-        )
-    s = Session(interaction.user.id, cid)
+        return f"There's already a lobby or game in this channel. Use /pocho end to close it."
+    s = Session(user_id, cid)
     sessions[cid] = s
-    await interaction.response.defer(ephemeral=True)
     try:
         s.view = LobbyView(s)
-        s.message = await interaction.channel.send(embed=lobby_embed(s), view=s.view)
+        s.message = await channel.send(embed=lobby_embed(s), view=s.view)
     except discord.HTTPException:
         sessions.pop(cid, None)
-        return await interaction.followup.send(
+        return (
             "I couldn't post in this channel. Give me Send Messages, Embed Links and "
-            "Attach Files here.",
-            ephemeral=True,
+            "Attach Files here."
         )
-    await interaction.followup.send("Lobby created! 🎉", ephemeral=True)
+    return None
+
+
+async def end_session(s: Session) -> None:
+    async with s.lock:
+        sessions.pop(s.channel_id, None)
+        if s.view:
+            s.view.stop()
+        try:
+            await s.message.edit(content="🛑 Pocho game ended.", embed=None, attachments=[], view=None)
+        except discord.HTTPException:
+            pass
+
+
+@pocho.command(name="start", description="Open a lobby for a new Pocho game in this channel")
+async def start_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    error = await open_lobby(interaction.channel, interaction.user.id)
+    await interaction.followup.send(error or "Lobby created! 🎉", ephemeral=True)
 
 
 @pocho.command(name="end", description="End the current lobby or game in this channel")
@@ -497,20 +540,13 @@ async def end_cmd(interaction: discord.Interaction):
         return await interaction.response.send_message(
             "Only the host or a moderator can end it.", ephemeral=True
         )
-    async with s.lock:
-        sessions.pop(interaction.channel_id, None)
-        if s.view:
-            s.view.stop()
-        try:
-            await s.message.edit(content="🛑 Pocho game ended.", embed=None, attachments=[], view=None)
-        except discord.HTTPException:
-            pass
+    await end_session(s)
     await interaction.response.send_message("Ended.", ephemeral=True)
 
 
 @pocho.command(name="rules", description="Show the Pocho rules")
 async def rules_cmd(interaction: discord.Interaction):
-    await interaction.response.send_message(RULES_TEXT, ephemeral=True)
+    await interaction.response.send_message(rules_text(), ephemeral=True)
 
 
 @pocho.command(name="hand", description="Show your cards (only you can see them)")
@@ -588,7 +624,133 @@ async def draw_cmd(interaction: discord.Interaction):
     await act(s, interaction, lambda g: g.draw(uid), reply=hand_reply("📥 You drew.", uid))
 
 
-if __name__ == "__main__":
+# ---------------------------------------------------------------------------
+# Prefix commands ("p draw", "p play red 5", ...). Needs the Message Content intent.
+# ---------------------------------------------------------------------------
+
+PREFIX_RE = re.compile(rf"^{re.escape(PREFIX)}\s+(\w+)\s*(.*)$", re.IGNORECASE | re.DOTALL)
+PREFIX_COMMANDS = {"start", "end", "rules", "help", "hand", "play", "draw"}
+
+
+class PrefixContext:
+    """Lets a typed command reuse act(): it looks like a slash-command interaction.
+
+    Errors are posted in the channel for a few seconds. The private hand picture that
+    slash commands show after a move is skipped, since players can type `p hand`.
+    """
+
+    type = discord.InteractionType.application_command
+
+    def __init__(self, message: discord.Message):
+        self.message = message
+        self.user = message.author
+        self.channel_id = message.channel.id
+        self.response = self
+
+    async def send_message(self, content=None, *, file=None, **kwargs):
+        if file is not None:
+            return
+        await reply_temp(self.message, content or "")
+
+
+async def reply_temp(message: discord.Message, text: str, seconds: int = 10) -> None:
+    try:
+        await message.channel.send(
+            f"{message.author.mention} {text}",
+            delete_after=seconds,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except discord.HTTPException:
+        pass
+
+
+async def handle_prefix(message: discord.Message) -> bool:
+    """Run a prefix command if the message is one. Returns True if it was handled."""
+    match = PREFIX_RE.match(message.content.strip())
+    if not match:
+        return False
+    command, rest = match.group(1).lower(), match.group(2).strip()
+    if command not in PREFIX_COMMANDS:
+        return False
+
+    try:  # keep the channel tidy (needs Manage Messages; fine if it fails)
+        await message.delete()
+    except discord.HTTPException:
+        pass
+
+    cid = message.channel.id
+    uid = message.author.id
+
+    if command in ("rules", "help"):
+        await reply_temp(message, rules_text(), seconds=60)
+    elif command == "start":
+        error = await open_lobby(message.channel, uid)
+        if error:
+            await reply_temp(message, error)
+    elif command == "end":
+        s = sessions.get(cid)
+        if s is None:
+            await reply_temp(message, "There's no Pocho lobby or game here.")
+        elif uid != s.host and not message.channel.permissions_for(message.author).manage_messages:
+            await reply_temp(message, "Only the host or a moderator can end it.")
+        else:
+            await end_session(s)
+    else:
+        s = running_game_in(cid)
+        if s is None:
+            await reply_temp(message, "No game is running in this channel. Start one with `/pocho start`.")
+        elif command == "hand":
+            await prefix_hand(message, s)
+        elif command == "draw":
+            await act(s, PrefixContext(message), lambda g: g.draw(uid))
+        else:  # play
+            try:
+                card, color = parse_card(rest)
+                if card.color is None and color is None:
+                    raise GameError("Wild cards need a color, like `p play wild green`.")
+            except GameError as err:
+                await reply_temp(message, f"❌ {err}")
+            else:
+                await act(s, PrefixContext(message), lambda g: g.play(uid, card, color))
+    return True
+
+
+async def prefix_hand(message: discord.Message, s: Session) -> None:
+    g = s.game
+    uid = message.author.id
+    if uid not in g.hands:
+        return await reply_temp(message, "❌ You're not in this game.")
+    try:
+        await message.author.send(content=hand_text(g, uid), file=hand_file(g, uid))
+    except discord.HTTPException:
+        return await reply_temp(
+            message,
+            "❌ I couldn't DM you. Open your DMs from this server, or use the **My hand** "
+            "button or `/pocho hand`.",
+        )
+    await reply_temp(message, "📬 I sent your hand to your DMs.", seconds=6)
+
+
+# ---------------------------------------------------------------------------
+# Startup
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    global prefix_enabled
     if not TOKEN:
         raise SystemExit("Set the DISCORD_TOKEN environment variable first.")
-    client.run(TOKEN)
+    try:
+        prefix_enabled = True
+        make_client(message_content=True).run(TOKEN)
+    except discord.PrivilegedIntentsRequired:
+        print(
+            "Message Content Intent is switched off, so prefix commands are disabled. "
+            "Slash commands still work. To enable them, switch on Message Content Intent "
+            "in the Developer Portal (Bot tab, Privileged Gateway Intents) and restart."
+        )
+        prefix_enabled = False
+        make_client(message_content=False).run(TOKEN)
+
+
+if __name__ == "__main__":
+    main()

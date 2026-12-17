@@ -238,3 +238,48 @@ class Game:
         else:
             self.log = f"{me} tried to draw but the deck is empty. Turn passes."
         self.turn = self._advance(1)
+
+
+# ---- typing cards as text (for prefix commands like "p play red 5") -------
+
+COLOR_WORDS = {
+    "r": "R", "red": "R", "y": "Y", "yellow": "Y",
+    "g": "G", "green": "G", "b": "B", "blue": "B",
+}
+KIND_WORDS = {
+    "skip": "skip", "reverse": "rev", "rev": "rev",
+    "+2": "+2", "draw2": "+2", "d2": "+2", "plus2": "+2",
+    "wild": "wild", "w": "wild",
+    "+4": "+4", "wild4": "+4", "w4": "+4", "draw4": "+4", "d4": "+4",
+}
+KIND_WORDS.update({str(n): str(n) for n in range(10)})
+
+PLAY_HELP = "Try `p play red 5`, `p play blue skip`, `p play red +2` or `p play wild green`."
+
+
+def parse_card(text: str) -> tuple[Card, str | None]:
+    """Turn text like "red 5", "r5", "blue skip" or "wild green" into (card, chosen_color).
+
+    chosen_color is only set for wild cards. Raises GameError with a friendly message.
+    """
+    color: str | None = None
+    kind: str | None = None
+    for token in text.lower().replace(",", " ").split():
+        if token in COLOR_WORDS and color is None:
+            color = COLOR_WORDS[token]
+        elif token in KIND_WORDS and kind is None:
+            kind = KIND_WORDS[token]
+        elif (
+            len(token) > 1 and token[0] in "rygb" and token[1:] in KIND_WORDS
+            and color is None and kind is None
+        ):
+            color, kind = COLOR_WORDS[token[0]], KIND_WORDS[token[1:]]
+        else:
+            raise GameError(f"I don't understand \"{token}\". {PLAY_HELP}")
+    if kind is None:
+        raise GameError(f"Which card? {PLAY_HELP}")
+    if kind in ("wild", "+4"):
+        return Card(None, kind), color
+    if color is None:
+        raise GameError(f"Which color? {PLAY_HELP}")
+    return Card(color, kind), None
