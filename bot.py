@@ -135,6 +135,7 @@ class Session:
 
 
 sessions: dict[int, Session] = {}
+bot_client: Optional[discord.Client] = None
 
 
 # ---------------------------------------------------------------------------
@@ -539,7 +540,9 @@ pocho = app_commands.Group(
 
 
 def make_client(message_content: bool) -> PochoBot:
+    global bot_client
     client = PochoBot(message_content)
+    bot_client = client
     client.tree.add_command(pocho)
     return client
 
@@ -742,7 +745,12 @@ PREFIX_RE = re.compile(
     rf"^(?:{re.escape(PREFIX)}\s+|{re.escape(DOT)}\s*)(\w+)\s*(.*)$", re.IGNORECASE | re.DOTALL
 )
 PREFIX_COMMANDS = {"start", "end", "rules", "help", "hand", "play", "draw"}
-OWNER_COMMANDS = {"owner", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick"}
+OWNER_COMMANDS = {
+    "owner", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
+    "addemoji", "emojis", "delemoji",
+}
+EMOJI_NAME = re.compile(r"\w{2,32}")
+MAX_EMOJI_BYTES = 256 * 1024
 USER_TOKEN = re.compile(r"<@!?(\d+)>|(\d{15,25})")
 
 
@@ -808,6 +816,8 @@ OWNER_HELP = (
     f"`{PREFIX} end 123456789`: end the game in any channel (or just `{PREFIX} end` here)\n"
     f"`{PREFIX} skip`: make a stuck player draw and pass (this channel)\n"
     f"`{PREFIX} kick @user`: remove a player from this channel's game\n"
+    f"`{PREFIX} addemoji name`: attach an image (or paste a custom emoji) to add it to the bot\n"
+    f"`{PREFIX} emojis`: list the bot's emojis, `{PREFIX} delemoji name` removes one\n"
     "You can use a mention or a plain user ID everywhere."
 )
 
@@ -815,6 +825,59 @@ OWNER_HELP = (
 def short_list(lines: list[str]) -> str:
     text = "\n".join(lines)
     return text if len(text) <= 1800 else text[:1800] + "\n…"
+
+
+async def handle_emoji(message, command, tokens, say) -> None:
+    """Owner: add, list or remove the bot's own emojis (they work in every server)."""
+    client = bot_client
+    if client is None:
+        return await say("❌ The bot isn't ready yet.")
+    try:
+        if command == "emojis":
+            emojis = await client.fetch_application_emojis()
+            lines = [f"{e} `{e.name}`" for e in emojis]
+            return await say(short_list(lines) if lines else "The bot has no emojis yet.")
+
+        if command == "delemoji":
+            if not tokens:
+                return await say(f"❌ Say which one: `{PREFIX} delemoji name`.")
+            for e in await client.fetch_application_emojis():
+                if e.name.lower() == tokens[0].lower().strip(":"):
+                    await e.delete()
+                    return await say(f"✅ Deleted `{e.name}`.")
+            return await say("❌ I don't have an emoji with that name.")
+
+        # addemoji: an attached image, or a custom emoji pasted in the message
+        custom = discord.PartialEmoji.from_str(tokens[0]) if tokens and tokens[0].startswith("<") else None
+        if custom is not None and custom.id:
+            name = tokens[1] if len(tokens) > 1 else custom.name
+            data = await custom.read()
+        elif message.attachments and tokens:
+            name = tokens[0].strip(":")
+            att = message.attachments[0]
+            if not (att.content_type or "").startswith("image/"):
+                return await say("❌ That attachment isn't an image (PNG, JPG or GIF).")
+            if att.size > MAX_EMOJI_BYTES:
+                return await say("❌ Emoji images must be under 256 KB.")
+            data = await att.read()
+        else:
+            return await say(
+                f"❌ Attach an image and name it: `{PREFIX} addemoji wild`. "
+                f"Or paste a custom emoji: `{PREFIX} addemoji <:wild:123456789012345678>`."
+            )
+        if not EMOJI_NAME.fullmatch(name):
+            return await say("❌ Names can only use letters, numbers and underscores (2-32 characters).")
+        if len(data) > MAX_EMOJI_BYTES:
+            return await say("❌ Emoji images must be under 256 KB.")
+        emoji = await client.create_application_emoji(name=name, image=data)
+        await say(f"✅ Added {emoji} as `{emoji.name}`.")
+    except discord.HTTPException as err:
+        await say(f"❌ Discord said no: {err.text or err}")
+    finally:
+        try:  # the command message is removed after the image has been read
+            await message.delete()
+        except discord.HTTPException:
+            pass
 
 
 async def handle_owner(message: discord.Message, command: str, rest: str) -> None:
@@ -840,6 +903,9 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             state = f"{len(s.game.players)} playing" if s.game else f"lobby, {len(s.players)} joined"
             lines.append(f"`{s.channel_id}` {s.where or 'unknown'}: {state}")
         return await say(short_list(lines) if lines else "No games or lobbies are running.", 30)
+
+    if command in ("addemoji", "emojis", "delemoji"):
+        return await handle_emoji(message, command, tokens, say)
 
     if command == "skip":
         s = running_game_in(cid)
@@ -914,10 +980,11 @@ async def handle_prefix(message: discord.Message) -> bool:
     elif command not in PREFIX_COMMANDS:
         return False
 
-    try:  # keep the channel tidy (needs Manage Messages; fine if it fails)
-        await message.delete()
-    except discord.HTTPException:
-        pass
+    if command not in ("addemoji", "emojis", "delemoji"):  # emoji commands delete it themselves
+        try:  # keep the channel tidy (needs Manage Messages; fine if it fails)
+            await message.delete()
+        except discord.HTTPException:
+            pass
 
     cid = message.channel.id
 
