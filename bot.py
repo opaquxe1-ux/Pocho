@@ -10,6 +10,7 @@ Environment variables:
   BACKUP_TOKEN   (optional) fine-grained token with Contents read+write on that repo
   BACKUP_MINUTES (optional) how often to back up changed files (default 10)
   HISTORY_FILE   (optional) where finished games are logged (default game_history.jsonl)
+  POCHO_SECONDS  (optional) seconds a player has to say Pocho at one card left (default 30)
   ACTIVE_FILE    (optional) where live games are remembered for the restart notice
   ROLES_FILE     (optional) where the emoji and tester roles are saved (default roles.json)
   BLOCKLIST_FILE (optional) where bans and the blacklist are saved (default blocklist.json)
@@ -67,6 +68,8 @@ if backup.enabled:  # bring back files the host lost, before they are read below
         print("Backup restore failed:", type(err).__name__)
 blocklist = Blocklist(BLOCKLIST_PATH)
 TURN_SECONDS = int(os.environ.get("TURN_SECONDS", "120"))
+POCHO_SECONDS = int(os.environ.get("POCHO_SECONDS", "30"))  # time to say Pocho at one card (0 = rule off)
+POCHO_WORD = re.compile(r"\W*pocho\W*", re.IGNORECASE)
 MAX_IDLE = 2  # missed turns in a row before a player is removed
 history = GameHistory(HISTORY_PATH)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
@@ -81,36 +84,77 @@ EMBED_COLORS = {
     "B": discord.Color.blue(),
 }
 
-RULES_BASE = (
-    "**Pocho rules**\n"
-    "Match the top card by color or by number/symbol. Wilds can be played anytime.\n\n"
-    "🚫 **Skip**: next player loses their turn.\n"
-    "🔁 **Reverse**: flips direction (works like Skip with 2 players).\n"
-    "➕ **Draw 2**: next player draws 2, unless they stack a Draw 2 or Wild Draw 4.\n"
-    "🌈 **Wild**: choose the next color.\n"
-    "🌈 **Wild Draw 4**: choose the color, next player draws 4, unless they stack another "
-    "Wild Draw 4. Draw penalties stack up.\n\n"
-    "Can't play? **Draw** a card. Drawing ends your turn.\n"
-    "First to empty their hand wins.\n\n"
-    "**Two ways to play:** use the buttons under the table, or the slash commands "
-    "`/pocho hand`, `/pocho play` and `/pocho draw`."
-)
-
 PREFIX = "P"  # typed as "P hand" (any capitalization) or ".hand"
 DOT = "."
 prefix_enabled = False  # set at startup, depending on the Message Content intent
 
 
-def rules_text() -> str:
-    if not prefix_enabled:
-        return RULES_BASE
-    return RULES_BASE + (
-        f"\n\n**Prefix commands:** `{PREFIX} start` (opens a lobby; the host types it again to begin), "
-        f"`{PREFIX} join`, `{PREFIX} hand` (sent to your DMs), "
-        f"`{PREFIX} draw`, `{PREFIX} leave`, `{PREFIX} rematch`, `{PREFIX} play red 5`, `{PREFIX} play blue skip`, "
-        f"`{PREFIX} play red +2`, `{PREFIX} play wild green`, `{PREFIX} end`.\n"
-        f"You can also use a dot instead, with no space: `{DOT}start`, `{DOT}play r2`, `{DOT}draw`."
+def typed_commands_text() -> str:
+    return (
+        f"`{PREFIX} start` opens a lobby; once 2 to {MAX_PLAYERS} have joined (`{PREFIX} join`), "
+        f"the host types it again to begin.\n"
+        f"`{PREFIX} hand` (sent to your DMs), `{PREFIX} draw`, `{PREFIX} leave`, `{PREFIX} rematch`, "
+        f"`{PREFIX} end`\n"
+        f"`{PREFIX} play red 5`, `{PREFIX} play blue skip`, `{PREFIX} play red +2`, "
+        f"`{PREFIX} play wild green`\n"
+        f"You can use a dot instead, with no space: `{DOT}start`, `{DOT}play r2`, `{DOT}draw`."
     )
+
+
+def rules_embed() -> discord.Embed:
+    e = discord.Embed(
+        title=f"{emo('pocho_title', '🃏')} How to play Pocho",
+        description=(
+            "Be the first to get rid of all your cards. On your turn, play a card that matches "
+            "the top card by **color** or by **number/symbol**. Wilds can be played anytime."
+        ),
+        color=discord.Color.blurple(),
+    )
+    e.add_field(
+        name="Special cards",
+        value=(
+            "🚫 **Skip**: next player loses their turn\n"
+            "🔁 **Reverse**: flips direction (like Skip with 2 players)\n"
+            "➕ **Draw 2**: next player draws 2\n"
+            "🌈 **Wild**: you choose the next color\n"
+            "🌈 **Wild Draw 4**: you choose the color and the next player draws 4"
+        ),
+        inline=False,
+    )
+    e.add_field(
+        name="Draw cards stack",
+        value=(
+            "A Draw 2 can be answered with another Draw 2 or a Wild Draw 4. A Wild Draw 4 can "
+            "only be answered with another Wild Draw 4. Whoever can't answer draws the whole "
+            "pile and loses their turn."
+        ),
+        inline=False,
+    )
+    e.add_field(
+        name="Can't play?",
+        value="**Draw** a card. Drawing ends your turn, and you can't play it right away.",
+        inline=False,
+    )
+    e.add_field(
+        name="Last card call (optional)",
+        value=(
+            f"If the host leaves it on, the moment you play your second-to-last card you have "
+            f"**{POCHO_SECONDS} seconds** to say **Pocho** in the channel. Just typing `pocho` is "
+            f"enough (`{PREFIX} pocho` works too). The game keeps going meanwhile. Forget, and you "
+            f"draw **2 cards**. The host switches it on or off in the lobby, before the game starts."
+        ),
+        inline=False,
+    )
+    e.add_field(
+        name="Taking your turn",
+        value=(
+            "Use the buttons under the table, or `/pocho hand`, `/pocho play` and `/pocho draw`."
+            + (f"\n\n**Typed commands**\n{typed_commands_text()}" if prefix_enabled else "")
+        ),
+        inline=False,
+    )
+    e.set_footer(text="First to empty their hand wins!")
+    return e
 
 
 # The bot's own emojis (added with `P addemoji pocho_draw` and so on) replace the built-in ones.
@@ -215,6 +259,8 @@ class Session:
         self.guild_id = 0
         self.start_players: list[int] = []  # everyone who started the game (leavers included)
         self.started_at = 0.0
+        self.call_rule = True  # last card call (say Pocho), set in the lobby
+        self.call_pending: dict[int, tuple[float, asyncio.Task]] = {}  # player -> (deadline, timer)
         self.timer: Optional[asyncio.Task] = None
         self.deadline = 0.0  # unix time the current player runs out of time
         self.turn_no = 0
@@ -222,6 +268,7 @@ class Session:
 
 
 sessions: dict[int, Session] = {}
+last_call_rule: dict[int, bool] = {}  # channel -> last game's call setting, kept for rematches
 last_games: dict[int, list[int]] = {}  # channel -> players of the last finished game
 bot_client: Optional[discord.Client] = None
 
@@ -244,7 +291,10 @@ def lobby_embed(s: Session) -> discord.Embed:
     )
     e = discord.Embed(
         title=f"{emo('pocho_title', '🃏')} Pocho lobby",
-        description=f"**Players ({len(s.players)}/{MAX_PLAYERS})**\n{lines}",
+        description=(
+            f"**Players ({len(s.players)}/{MAX_PLAYERS})**\n{lines}\n\n"
+            f"**Pocho call:** {'on' if s.call_rule else 'off'}"
+        ),
         color=discord.Color.blurple(),
     )
     e.set_footer(
@@ -280,6 +330,17 @@ def table_embed(s: Session) -> discord.Embed:
     e.add_field(name="Players", value="\n".join(rows), inline=False)
     if s.deadline and not g.winner:
         e.add_field(name="Time", value=f"Auto-draw <t:{int(s.deadline)}:R>")
+    if s.call_pending and not g.winner:
+        e.add_field(
+            name="Say Pocho!",
+            value="\n".join(
+                f"<@{uid}> has one card left. Type `pocho` before <t:{int(dl)}:R> or draw 2."
+                for uid, (dl, _task) in s.call_pending.items()
+            ),
+            inline=False,
+        )
+    if s.call_rule and not g.winner and POCHO_SECONDS > 0:
+        e.set_footer(text=f"Down to one card? Say Pocho within {POCHO_SECONDS} seconds.")
     if g.pending and not g.winner:
         e.add_field(
             name=f"{emo('pocho_warning', '⚠️')} Draw penalty",
@@ -373,6 +434,86 @@ def start_clock(s: Session) -> None:
     s.timer = asyncio.create_task(turn_clock(s, s.turn_no))
 
 
+def cancel_call(s: Session, uid: int) -> None:
+    entry = s.call_pending.pop(uid, None)
+    if entry is not None and entry[1] is not asyncio.current_task():
+        entry[1].cancel()
+
+
+def cancel_calls(s: Session) -> None:
+    for uid in list(s.call_pending):
+        cancel_call(s, uid)
+
+
+def sync_calls(s: Session, actor: Optional[int] = None) -> None:
+    """Keep the "say Pocho" timers in step with the game. Call after every change to hands.
+    `actor` is the player who just played: reaching one card starts their 30 seconds."""
+    g = s.game
+    if g is None or g.winner is not None or not s.call_rule or POCHO_SECONDS <= 0:
+        cancel_calls(s)
+        return
+    for uid in list(s.call_pending):
+        if uid not in g.hands or len(g.hands[uid]) != 1:
+            cancel_call(s, uid)
+    if actor in g.hands and len(g.hands[actor]) == 1 and actor not in s.call_pending:
+        s.call_pending[actor] = (
+            time.time() + POCHO_SECONDS,
+            asyncio.create_task(pocho_clock(s, actor)),
+        )
+
+
+async def edit_table(s: Session) -> None:
+    try:
+        await s.message.edit(embed=table_embed(s))
+    except discord.HTTPException:
+        pass
+
+
+async def announce(s: Session, text: str, ping: Optional[int] = None) -> None:
+    mentions = discord.AllowedMentions(users=[discord.Object(id=ping)]) if ping else discord.AllowedMentions.none()
+    try:
+        await s.message.channel.send(text, allowed_mentions=mentions)
+    except discord.HTTPException:
+        pass
+
+
+async def pocho_clock(s: Session, uid: int) -> None:
+    """Runs alongside the game. If the player still has one card and never said Pocho: +2."""
+    try:
+        await asyncio.sleep(POCHO_SECONDS)
+    except asyncio.CancelledError:
+        return
+    async with s.lock:
+        g = s.game
+        entry = s.call_pending.get(uid)
+        if (
+            sessions.get(s.channel_id) is not s or g is None or g.winner is not None
+            or entry is None or entry[1] is not asyncio.current_task()
+            or uid not in g.hands or len(g.hands[uid]) != 1
+        ):
+            return
+        s.call_pending.pop(uid, None)
+        drawn = g.penalize(uid, 2)
+        await edit_table(s)
+        await announce(
+            s, f"<@{uid}> didn't say **Pocho** in time and draws {drawn} cards!", ping=uid
+        )
+
+
+async def call_pocho(channel_id: int, uid: int) -> bool:
+    """The player says Pocho. Returns True if a call was actually due."""
+    s = sessions.get(channel_id)
+    if s is None or s.game is None:
+        return False
+    async with s.lock:
+        if uid not in s.call_pending:
+            return False
+        cancel_call(s, uid)
+        await edit_table(s)
+        await announce(s, f"<@{uid}> called **Pocho**!")
+    return True
+
+
 async def turn_clock(s: Session, turn_no: int) -> None:
     try:
         await asyncio.sleep(TURN_SECONDS)
@@ -386,9 +527,11 @@ async def turn_clock(s: Session, turn_no: int) -> None:
         s.idle[uid] = s.idle.get(uid, 0) + 1
         if s.idle[uid] >= MAX_IDLE:
             g.remove_player(uid, "ran out of time twice in a row and was removed.")
+            sync_calls(s)
         else:
             g.draw(uid)
             g.log = f"⏰ <@{uid}> ran out of time. {g.log}"
+        sync_calls(s)
         await refresh(s)
 
 
@@ -417,6 +560,8 @@ async def refresh(s: Session) -> None:
     if done:
         cancel_clock(s)
         last_games[s.channel_id] = list(g.players)
+        last_call_rule[s.channel_id] = s.call_rule
+        cancel_calls(s)
         history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at)
         new_view = RematchView(s.channel_id)
     else:
@@ -477,6 +622,7 @@ async def act(s: Session, interaction: discord.Interaction, fn, reply=None, foll
         g = s.game
         uid = interaction.user.id
         s.idle.pop(uid, None)
+        sync_calls(s, uid)
         if isinstance(interaction, PrefixContext):
             pass  # typed command: the reposted table is the only feedback
         elif interaction.type is discord.InteractionType.application_command:
@@ -503,6 +649,22 @@ class LobbyView(GuardedView):
     def __init__(self, s: Session):
         super().__init__(timeout=None)
         self.s = s
+        self.call_toggle.label = f"Pocho call: {'On' if s.call_rule else 'Off'}"
+
+    @discord.ui.button(label="Pocho call: On", style=discord.ButtonStyle.secondary, row=1)
+    async def call_toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
+        s = self.s
+        if interaction.user.id not in (s.host, OWNER_ID):
+            return await interaction.response.send_message(
+                "Only the host can change this.", ephemeral=True
+            )
+        if s.game is not None:
+            return await interaction.response.send_message(
+                "It can only be changed before the game starts.", ephemeral=True
+            )
+        s.call_rule = not s.call_rule
+        button.label = f"Pocho call: {'On' if s.call_rule else 'Off'}"
+        await interaction.response.edit_message(embed=lobby_embed(s), view=self)
 
     @discord.ui.button(label="Join", emoji="➕", style=discord.ButtonStyle.success)
     async def join(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -719,6 +881,9 @@ class PochoBot(discord.Client):
     async def on_message(self, message: discord.Message):
         if message.author.bot or message.guild is None or not message.content:
             return
+        if POCHO_WORD.fullmatch(message.content.strip()) and not block_message(message.author.id):
+            if await call_pocho(message.channel.id, message.author.id):
+                return
         await handle_prefix(message)
 
 
@@ -788,12 +953,15 @@ async def no_game(interaction: discord.Interaction) -> None:
     )
 
 
-async def open_lobby(channel, user_id: int, players: Optional[list[int]] = None) -> Optional[str]:
+async def open_lobby(
+    channel, user_id: int, players: Optional[list[int]] = None, call_rule: bool = True
+) -> Optional[str]:
     """Open a lobby in `channel`. Returns an error message, or None on success."""
     cid = channel.id
     if cid in sessions:
         return f"There's already a lobby or game in this channel. Use /pocho end to close it."
     s = Session(user_id, cid)
+    s.call_rule = call_rule and POCHO_SECONDS > 0
     if players:
         s.players = list(players)[:MAX_PLAYERS]
     guild = getattr(channel, "guild", None)
@@ -818,6 +986,7 @@ async def end_session(s: Session) -> None:
         sessions.pop(s.channel_id, None)
         active.remove(s.channel_id)
         cancel_clock(s)
+        cancel_calls(s)
         if s.game is not None and s.game.winner is None:
             history.record(s.guild_id, s.channel_id, s.start_players, None, s.started_at)
         if s.view:
@@ -859,6 +1028,7 @@ async def remove_from_session(s: Session, uid: int, why: Optional[str] = None) -
         except GameError:
             return False
         s.idle.pop(uid, None)
+        sync_calls(s)
         await refresh(s)
         return True
 
@@ -1038,6 +1208,34 @@ async def start_or_open(channel, uid: int) -> tuple[Optional[str], str]:
     return await start_game_from_command(s, uid), "started"
 
 
+async def set_call_rule_command(channel_id: int, uid: int, arg: str) -> tuple[Optional[str], str]:
+    """`P call on|off`: the host switches the Pocho call before the game. Returns (error, ok text)."""
+    s = sessions.get(channel_id)
+    if s is None:
+        return f"There's no lobby here. Open one with `{PREFIX} start`.", ""
+    word = arg.strip().lower()
+    state = f"The Pocho call is {'on' if s.call_rule else 'off'}."
+    if word == "":
+        return None, state + f" Change it with `{PREFIX} call on` or `{PREFIX} call off` before the game starts."
+    if word not in ("on", "off", "yes", "no", "true", "false"):
+        return f"Use `{PREFIX} call on` or `{PREFIX} call off`.", ""
+    if s.game is not None:
+        return "The Pocho call can only be changed before the game starts.", ""
+    if uid not in (s.host, OWNER_ID):
+        return "Only the host can change this.", ""
+    value = word in ("on", "yes", "true")
+    if value and POCHO_SECONDS <= 0:
+        return "The Pocho call is switched off for this whole bot (POCHO_SECONDS is 0).", ""
+    s.call_rule = value
+    try:
+        if s.view is not None and hasattr(s.view, "call_toggle"):
+            s.view.call_toggle.label = f"Pocho call: {'On' if value else 'Off'}"
+        await s.message.edit(embed=lobby_embed(s), view=s.view)
+    except discord.HTTPException:
+        pass
+    return None, f"The Pocho call is now {'on' if value else 'off'}."
+
+
 async def start_rematch(channel, uid: int) -> Optional[str]:
     """Open a lobby with the players of the last finished game. Returns an error or None."""
     players = last_games.get(channel.id)
@@ -1048,7 +1246,7 @@ async def start_rematch(channel, uid: int) -> Optional[str]:
     if channel.id in sessions:
         return "There's already a lobby or game in this channel."
     ordered = [uid] + [p for p in players if p != uid and block_message(p) is None]
-    error = await open_lobby(channel, uid, ordered)
+    error = await open_lobby(channel, uid, ordered, last_call_rule.get(channel.id, True))
     if error is None:
         last_games.pop(channel.id, None)
     return error
@@ -1103,9 +1301,25 @@ async def history_cmd(interaction: discord.Interaction):
     )
 
 
+@pocho.command(name="call", description="Host: switch the Pocho (last card) call on or off before the game")
+@app_commands.describe(state="on or off")
+@app_commands.choices(state=[app_commands.Choice(name="on", value="on"), app_commands.Choice(name="off", value="off")])
+async def call_cmd(interaction: discord.Interaction, state: str):
+    error, ok = await set_call_rule_command(interaction.channel_id, interaction.user.id, state)
+    await interaction.response.send_message(error or ok, ephemeral=True)
+
+
+@pocho.command(name="pocho", description="Say Pocho when you're down to one card")
+async def pocho_cmd(interaction: discord.Interaction):
+    if await call_pocho(interaction.channel_id, interaction.user.id):
+        await interaction.response.send_message("Called!", ephemeral=True)
+    else:
+        await interaction.response.send_message("You don't need to call Pocho right now.", ephemeral=True)
+
+
 @pocho.command(name="rules", description="Show the Pocho rules")
 async def rules_cmd(interaction: discord.Interaction):
-    await interaction.response.send_message(rules_text())
+    await interaction.response.send_message(embed=rules_embed())
 
 
 @pocho.command(name="hand", description="Show your cards (only you can see them)")
@@ -1192,7 +1406,7 @@ PREFIX_RE = re.compile(
 )
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "hand", "play", "draw", "commands", "leave", "rematch",
-    "stats", "leaderboard", "lb", "history", "join",
+    "stats", "leaderboard", "lb", "history", "join", "pocho", "call",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -1265,6 +1479,13 @@ class ProxyMessage:
         pass
 
 
+async def send_embed(message: discord.Message, embed: discord.Embed) -> None:
+    try:
+        await message.channel.send(embed=embed)
+    except discord.HTTPException:
+        pass
+
+
 async def send_public(message: discord.Message, text: str) -> None:
     """A normal channel message that stays (everyone can read it)."""
     try:
@@ -1290,6 +1511,8 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX} play wild green`)\n"
         f"`{PREFIX} draw`: draw a card (ends your turn)\n"
         f"`{PREFIX} leave`: leave the lobby or game\n"
+        f"Down to one card? Just type `pocho` (or `{PREFIX} pocho`) within {POCHO_SECONDS} seconds, or draw 2. "
+        f"The host turns this on or off in the lobby with the button or `{PREFIX} call on` / `{PREFIX} call off`.\n"
         f"`{PREFIX} stats` (or `{PREFIX} stats @user`), `{PREFIX} leaderboard` (`{PREFIX} lb`), "
         f"`{PREFIX} history`: wins, top players, recent games\n"
         f"`{PREFIX} rematch`: after a game, open a lobby with the same players\n"
@@ -1297,7 +1520,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX} rules`: show the rules\n"
         f"`{PREFIX} commands`: show this list\n"
         "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
-        "`/pocho leave`, `/pocho rematch`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
+        "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -1643,7 +1866,7 @@ async def handle_prefix(message: discord.Message) -> bool:
         if error:
             await reply_temp(message, error)
     elif command in ("rules", "help"):
-        await send_public(message, rules_text())
+        await send_embed(message, rules_embed())
     elif command == "start":
         error, what = await start_or_open(message.channel, uid)
         if error:
@@ -1654,6 +1877,12 @@ async def handle_prefix(message: discord.Message) -> bool:
                 f"Lobby opened! Others type `{PREFIX} join`. When 2 to {MAX_PLAYERS} are in, "
                 f"the host types `{PREFIX} start` again.",
             )
+    elif command == "pocho":
+        if not await call_pocho(cid, uid):
+            await reply_temp(message, "You don't need to call Pocho right now.")
+    elif command == "call":
+        error = await set_call_rule_command(cid, uid, rest)
+        await reply_temp(message, error[0] if error[0] else error[1])
     elif command == "join":
         error = await join_lobby(cid, uid)
         s = sessions.get(cid)

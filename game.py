@@ -245,6 +245,14 @@ class Game:
             self.log = f"{me} tried to draw but the deck is empty. Turn passes."
         self.turn = self._advance(1)
 
+    def penalize(self, player: int, n: int = 2) -> int:
+        """Give a player n extra cards (used for forgetting to call Pocho). Returns how many."""
+        if player not in self.hands:
+            raise GameError("That player isn't in this game.")
+        cards = self._take(n)
+        self.hands[player].extend(cards)
+        return len(cards)
+
     def remove_player(self, player: int, why: str = "was removed from the game.") -> None:
         """Take a player out mid-game (leave, idle, owner kick or ban). Their cards go to the
         bottom of the deck. If only one player is left, that player wins."""
