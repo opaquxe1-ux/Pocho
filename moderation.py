@@ -129,3 +129,53 @@ class Blocklist:
             return ("blacklist", 0)
         left = self.active_bans(now).get(uid)
         return ("ban", left) if left else None
+
+
+class Roles:
+    """Roles the owner hands out. "emojis" may add emojis; "tester" is just a badge."""
+
+    NAMES = ("emojis", "tester")
+
+    def __init__(self, path: str):
+        self.path = path
+        self.members: dict[str, set[int]] = {name: set() for name in self.NAMES}
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            for name in self.NAMES:
+                self.members[name] = {int(u) for u in data.get(name, [])}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, AttributeError) as err:
+            print(f"Couldn't read {path}: {err}. Starting with no roles.")
+
+    def has(self, role: str, uid: int) -> bool:
+        return uid in self.members[role]
+
+    def add(self, role: str, uid: int) -> bool:
+        """False if they already had it."""
+        if uid in self.members[role]:
+            return False
+        self.members[role].add(uid)
+        self.save()
+        return True
+
+    def remove(self, role: str, uid: int) -> bool:
+        if uid not in self.members[role]:
+            return False
+        self.members[role].discard(uid)
+        self.save()
+        return True
+
+    def save(self) -> bool:
+        data = {name: sorted(ids) for name, ids in self.members.items()}
+        try:
+            folder = os.path.dirname(os.path.abspath(self.path))
+            fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, self.path)
+            return True
+        except OSError as err:
+            print(f"Couldn't save {self.path}: {err}")
+            return False

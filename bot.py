@@ -5,6 +5,7 @@ Environment variables:
   GUILD_ID       (optional) a server ID, so slash commands appear there instantly
   OWNER_ID       (optional) Discord user ID with owner powers (default: the built-in owner)
   STATUS_TEXT    (optional) the bot's "Playing ..." status (default: Pocho | p rules)
+  ROLES_FILE     (optional) where the emoji and tester roles are saved (default roles.json)
   BLOCKLIST_FILE (optional) where bans and the blacklist are saved (default blocklist.json)
 """
 import asyncio
@@ -18,7 +19,7 @@ import discord
 from discord import app_commands
 
 from cards import table_png
-from moderation import Blocklist, format_duration, parse_duration
+from moderation import Blocklist, Roles, format_duration, parse_duration
 from game import (
     COLOR_EMOJI,
     COLOR_NAMES,
@@ -39,6 +40,7 @@ GUILD_ID = os.environ.get("GUILD_ID")
 STATUS_TEXT = os.environ.get("STATUS_TEXT", "Pocho | p rules")
 OWNER_ID = int(os.environ.get("OWNER_ID", "1535614224850624554"))
 blocklist = Blocklist(os.environ.get("BLOCKLIST_FILE", "blocklist.json"))
+roles = Roles(os.environ.get("ROLES_FILE", "roles.json"))
 
 ALL_CARDS = set(build_deck())
 
@@ -80,6 +82,45 @@ def rules_text() -> str:
     )
 
 
+# The bot's own emojis (added with `P addemoji pocho_draw` and so on) replace the built-in ones.
+custom_emojis: dict[str, discord.Emoji] = {}
+COLOR_SLOT = {"R": "pocho_red", "Y": "pocho_yellow", "G": "pocho_green", "B": "pocho_blue"}
+BUTTON_EMOJI = {
+    "Join": ("pocho_join", "➕"),
+    "Start": ("pocho_start", "▶️"),
+    "My hand": ("pocho_hand", "🃏"),
+    "Draw": ("pocho_draw", "📥"),
+}
+
+
+def emo(slot: str, default: str) -> str:
+    """Text for an emoji slot: the bot's custom emoji if it has one, else the default."""
+    e = custom_emojis.get(slot)
+    return str(e) if e else default
+
+
+def color_emo(color: str) -> str:
+    return emo(COLOR_SLOT[color], COLOR_EMOJI[color])
+
+
+async def load_custom_emojis(client: discord.Client) -> None:
+    try:
+        found = await client.fetch_application_emojis()
+    except discord.HTTPException:
+        return
+    custom_emojis.clear()
+    custom_emojis.update({e.name.lower(): e for e in found if e.name.lower().startswith("pocho_")})
+
+
+def badge(uid: int) -> str:
+    """[OWNER] or [TESTER] label for replies to that person ('' for everyone else)."""
+    if uid == OWNER_ID:
+        return f"{emo('pocho_owner', '👑')} **[OWNER]**"
+    if roles.has("tester", uid):
+        return f"{emo('pocho_tester', '🧪')} **[TESTER]**"
+    return ""
+
+
 def block_message(uid: int) -> Optional[str]:
     """Text to show a banned or blacklisted user, or None if they may play."""
     if uid == OWNER_ID:
@@ -89,12 +130,20 @@ def block_message(uid: int) -> Optional[str]:
         return None
     kind, left = hit
     if kind == "blacklist":
-        return "🚫 You're blacklisted from using Pocho."
-    return f"⏳ You're banned from using Pocho for another {format_duration(left)}."
+        return f"{emo('pocho_blacklist', '🚫')} You're blacklisted from using Pocho."
+    return f"{emo('pocho_ban', '⏳')} You're banned from using Pocho for another {format_duration(left)}."
 
 
 class GuardedView(discord.ui.View):
-    """Base for every button view: banned and blacklisted users can't press anything."""
+    """Base for every button view: banned and blacklisted users can't press anything.
+    Also swaps in the bot's custom emojis on the main buttons."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for item in self.children:
+            if isinstance(item, discord.ui.Button) and item.label in BUTTON_EMOJI:
+                slot, default = BUTTON_EMOJI[item.label]
+                item.emoji = custom_emojis.get(slot) or default
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         msg = block_message(interaction.user.id)
@@ -152,10 +201,10 @@ def table_file(g: Game) -> discord.File:
 
 def lobby_embed(s: Session) -> discord.Embed:
     lines = "\n".join(
-        f"• <@{p}>" + (" 👑" if p == s.host else "") for p in s.players
+        f"• <@{p}>" + (f" {emo('pocho_crown', '👑')}" if p == s.host else "") for p in s.players
     )
     e = discord.Embed(
-        title="🃏 Pocho lobby",
+        title=f"{emo('pocho_title', '🃏')} Pocho lobby",
         description=f"**Players ({len(s.players)}/{MAX_PLAYERS})**\n{lines}",
         color=discord.Color.blurple(),
     )
@@ -166,24 +215,28 @@ def lobby_embed(s: Session) -> discord.Embed:
 def table_embed(s: Session) -> discord.Embed:
     g = s.game
     e = discord.Embed(
-        title="🏆 Pocho: game over" if g.winner else "🃏 Pocho",
+        title=(
+            f"{emo('pocho_trophy', '🏆')} Pocho: game over"
+            if g.winner
+            else f"{emo('pocho_title', '🃏')} Pocho"
+        ),
         description=g.log,
         color=EMBED_COLORS[g.color],
     )
     e.set_image(url="attachment://table.png")
-    e.add_field(name="Color", value=f"{COLOR_EMOJI[g.color]} {COLOR_NAMES[g.color]}")
+    e.add_field(name="Color", value=f"{color_emo(g.color)} {COLOR_NAMES[g.color]}")
     if not g.winner:
         arrow = "↻" if g.direction == 1 else "↺"
         e.add_field(name="Turn", value=f"<@{g.current}> {arrow}")
     rows = []
     for p in g.players:
-        marker = "▶️" if (p == g.current and not g.winner) else "▫️"
+        marker = emo("pocho_turn", "▶️") if (p == g.current and not g.winner) else "▫️"
         count = len(g.hands[p])
         rows.append(f"{marker} <@{p}>: {count} card{'s' if count != 1 else ''}")
     e.add_field(name="Players", value="\n".join(rows), inline=False)
     if g.pending and not g.winner:
         e.add_field(
-            name="⚠️ Draw penalty",
+            name=f"{emo('pocho_warning', '⚠️')} Draw penalty",
             value=f"+{g.pending}. Stack a draw card or draw them.",
             inline=False,
         )
@@ -524,6 +577,7 @@ class PochoBot(discord.Client):
 
     async def on_ready(self):
         print(f"Logged in as {self.user} ({self.user.id})")
+        await load_custom_emojis(self)
         await self.change_presence(
             status=discord.Status.online, activity=discord.Game(name=STATUS_TEXT)
         )
@@ -744,11 +798,12 @@ async def draw_cmd(interaction: discord.Interaction):
 PREFIX_RE = re.compile(
     rf"^(?:{re.escape(PREFIX)}\s+|{re.escape(DOT)}\s*)(\w+)\s*(.*)$", re.IGNORECASE | re.DOTALL
 )
-PREFIX_COMMANDS = {"start", "end", "rules", "help", "hand", "play", "draw"}
+PREFIX_COMMANDS = {"start", "end", "rules", "help", "hand", "play", "draw", "commands"}
 OWNER_COMMANDS = {
-    "owner", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
-    "addemoji", "emojis", "delemoji",
+    "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
+    "delemoji", "give", "take", "make", "unmake",
 }
+EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
 MAX_EMOJI_BYTES = 256 * 1024
 USER_TOKEN = re.compile(r"<@!?(\d+)>|(\d{15,25})")
@@ -773,16 +828,12 @@ class PrefixContext:
         await reply_temp(self.message, content or "")
 
 
-OWNER_TAG = "👑 **[OWNER]**"
-
-
 async def reply_temp(message: discord.Message, text: str, seconds: Optional[int] = None) -> None:
     """Reply in the channel and @ the author. Replies stay (nothing auto-deletes).
     The owner gets a crown and an [OWNER] tag. `seconds` is ignored and only kept so old
     calls still work."""
-    who = message.author.mention
-    if message.author.id == OWNER_ID:
-        who = f"{OWNER_TAG} {who}"
+    tag = badge(message.author.id)
+    who = f"{tag} {message.author.mention}" if tag else message.author.mention
     try:
         await message.channel.send(
             f"{who} {text}", allowed_mentions=discord.AllowedMentions.none()
@@ -805,6 +856,28 @@ def parse_user(text: str) -> Optional[int]:
     return int(m.group(1) or m.group(2)) if m else None
 
 
+def commands_text(uid: int) -> str:
+    text = (
+        f"**Commands** (start them with `{PREFIX}` or `{DOT}`, like `{PREFIX} draw` or `{DOT}draw`)\n"
+        f"`{PREFIX} start`: open a lobby in this channel\n"
+        f"`{PREFIX} hand`: your cards, sent to your DMs\n"
+        f"`{PREFIX} play red 5`: play a card (`{PREFIX} play blue skip`, `{PREFIX} play red +2`, "
+        f"`{PREFIX} play wild green`)\n"
+        f"`{PREFIX} draw`: draw a card (ends your turn)\n"
+        f"`{PREFIX} end`: end the game (host or moderator)\n"
+        f"`{PREFIX} rules`: show the rules\n"
+        f"`{PREFIX} commands`: show this list\n"
+        "Slash commands: `/pocho start`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
+        "`/pocho rules`, `/pocho end`."
+    )
+    if uid == OWNER_ID or roles.has("emojis", uid):
+        text += (
+            f"\n\nYou can add emojis: `{PREFIX} addemoji name` with an image attached, "
+            f"and `{PREFIX} emojis` lists them."
+        )
+    return text
+
+
 OWNER_HELP = (
     "**Owner commands**\n"
     f"`{PREFIX} ban @user 60m`: temporary ban (s, m, h, d; like `30s`, `2h`, `3d`)\n"
@@ -818,6 +891,9 @@ OWNER_HELP = (
     f"`{PREFIX} kick @user`: remove a player from this channel's game\n"
     f"`{PREFIX} addemoji name`: attach an image (or paste a custom emoji) to add it to the bot\n"
     f"`{PREFIX} emojis`: list the bot's emojis, `{PREFIX} delemoji name` removes one\n"
+    f"`{PREFIX} give @user emojis`: let them add emojis (`{PREFIX} take @user emojis` removes it)\n"
+    f"`{PREFIX} make @user tester`: give them the TESTER badge (`{PREFIX} unmake @user tester` removes it)\n"
+    f"`{PREFIX} commands`: the normal commands, `{PREFIX} oc` or `{PREFIX} owner commands`: this list\n"
     "You can use a mention or a plain user ID everywhere."
 )
 
@@ -844,6 +920,7 @@ async def handle_emoji(message, command, tokens, say) -> None:
             for e in await client.fetch_application_emojis():
                 if e.name.lower() == tokens[0].lower().strip(":"):
                     await e.delete()
+                    await load_custom_emojis(client)
                     return await say(f"✅ Deleted `{e.name}`.")
             return await say("❌ I don't have an emoji with that name.")
 
@@ -870,6 +947,7 @@ async def handle_emoji(message, command, tokens, say) -> None:
         if len(data) > MAX_EMOJI_BYTES:
             return await say("❌ Emoji images must be under 256 KB.")
         emoji = await client.create_application_emoji(name=name, image=data)
+        await load_custom_emojis(client)
         await say(f"✅ Added {emoji} as `{emoji.name}`.")
     except discord.HTTPException as err:
         await say(f"❌ Discord said no: {err.text or err}")
@@ -886,15 +964,17 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
     # Every reply stays in the channel.
     say = lambda text, seconds=None: reply_temp(message, text)  # noqa: E731
 
+    if command == "oc" or (command == "owner" and tokens[:1] in ([], ["commands"])):
+        return await say(OWNER_HELP)
     if command == "owner":
-        return await say(OWNER_HELP, 60)
+        return await say(f"❌ Did you mean `{PREFIX} owner commands`?")
 
     if command == "bans":
         lines = []
         for uid in sorted(blocklist.blacklisted):
-            lines.append(f"🚫 <@{uid}> `{uid}`: blacklisted")
+            lines.append(f"{emo('pocho_blacklist', '🚫')} <@{uid}> `{uid}`: blacklisted")
         for uid, left in sorted(blocklist.active_bans().items()):
-            lines.append(f"⏳ <@{uid}> `{uid}`: {format_duration(left)} left")
+            lines.append(f"{emo('pocho_ban', '⏳')} <@{uid}> `{uid}`: {format_duration(left)} left")
         return await say(short_list(lines) if lines else "Nobody is banned or blacklisted.", 30)
 
     if command == "games":
@@ -916,12 +996,27 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             await say(f"Made <@{stuck}> draw and pass.")
         return
 
-    if command in ("ban", "unban", "blacklist", "kick", "remove"):
+    if command in ("ban", "unban", "blacklist", "kick", "remove", "give", "take", "make", "unmake"):
         target = parse_user(tokens[0]) if tokens else None
         if target is None:
             return await say(f"❌ Say who: a mention or a user ID. `{PREFIX} owner` lists the commands.")
         if target == OWNER_ID and command in ("ban", "blacklist", "kick"):
             return await say("❌ That's you.")
+
+        if command in ("give", "take", "make", "unmake"):
+            role = tokens[1].lower().rstrip("s") if len(tokens) > 1 else ""
+            valid = {"give": "emoji", "take": "emoji", "make": "tester", "unmake": "tester"}[command]
+            if role != valid:
+                example = {"give": "emojis", "take": "emojis", "make": "tester", "unmake": "tester"}[command]
+                return await say(f"❌ Use `{PREFIX} {command} @user {example}`.")
+            name = "emojis" if valid == "emoji" else "tester"
+            if command in ("give", "make"):
+                new = roles.add(name, target)
+                what = "can now add emojis" if name == "emojis" else "is now a **[TESTER]**"
+                return await say(f"✅ <@{target}> {what}." if new else f"<@{target}> already has that.")
+            gone = roles.remove(name, target)
+            what = "can't add emojis anymore" if name == "emojis" else "is no longer a tester"
+            return await say(f"✅ <@{target}> {what}." if gone else f"<@{target}> doesn't have that.")
 
         if command == "unban":
             ok = blocklist.unban(target)
@@ -952,7 +1047,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             removed = await remove_everywhere(target)
             note = f" (also removed from {removed} game{'s' if removed != 1 else ''})" if removed else ""
             return await say(
-                (f"🚫 <@{target}> is blacklisted{note}." if new else f"<@{target}> was already blacklisted{note}.")
+                (f"{emo('pocho_blacklist', '🚫')} <@{target}> is blacklisted{note}." if new else f"<@{target}> was already blacklisted{note}.")
             )
 
         # ban
@@ -963,7 +1058,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         blocklist.ban(target, seconds)
         removed = await remove_everywhere(target)
         note = f" (also removed from {removed} game{'s' if removed != 1 else ''})" if removed else ""
-        await say(f"⏳ <@{target}> is banned for {format_duration(seconds)}{note}.")
+        await say(f"{emo('pocho_ban', '⏳')} <@{target}> is banned for {format_duration(seconds)}{note}.")
 
 
 async def handle_prefix(message: discord.Message) -> bool:
@@ -973,14 +1068,17 @@ async def handle_prefix(message: discord.Message) -> bool:
         return False
     command, rest = match.group(1).lower(), match.group(2).strip()
     uid = message.author.id
+    if command in EMOJI_COMMANDS and uid != OWNER_ID and not roles.has("emojis", uid):
+        await reply_temp(message, "❌ You don't have permission to add emojis.")
+        return True
     if command in OWNER_COMMANDS:
         if uid != OWNER_ID:
             await reply_temp(message, "hahahahaha loser")
             return True
-    elif command not in PREFIX_COMMANDS:
+    elif command not in PREFIX_COMMANDS and command not in EMOJI_COMMANDS:
         return False
 
-    if command not in ("addemoji", "emojis", "delemoji"):  # emoji commands delete it themselves
+    if command not in EMOJI_COMMANDS | {"delemoji"}:  # emoji commands delete it themselves
         try:  # keep the channel tidy (needs Manage Messages; fine if it fails)
             await message.delete()
         except discord.HTTPException:
@@ -991,8 +1089,10 @@ async def handle_prefix(message: discord.Message) -> bool:
     blocked = block_message(uid)
     if blocked:
         await reply_temp(message, blocked)
-    elif command in OWNER_COMMANDS:
+    elif command in OWNER_COMMANDS or command in EMOJI_COMMANDS:
         await handle_owner(message, command, rest)
+    elif command == "commands":
+        await reply_temp(message, commands_text(uid))
     elif command in ("rules", "help"):
         await send_public(message, rules_text())
     elif command == "start":
