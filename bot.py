@@ -749,7 +749,7 @@ USER_TOKEN = re.compile(r"<@!?(\d+)>|(\d{15,25})")
 class PrefixContext:
     """Lets a typed command reuse act(): it looks like a slash-command interaction.
 
-    Errors are posted in the channel for a few seconds. The private reply that slash
+    Errors are posted in the channel. The private reply that slash
     commands show after a move is skipped, since players can type `P hand`.
     """
 
@@ -765,14 +765,19 @@ class PrefixContext:
         await reply_temp(self.message, content or "")
 
 
-async def reply_temp(message: discord.Message, text: str, seconds: Optional[int] = 10) -> None:
-    """Reply in the channel, deleted after `seconds` (None keeps it)."""
-    kwargs = {} if seconds is None else {"delete_after": seconds}
+OWNER_TAG = "👑 **[OWNER]**"
+
+
+async def reply_temp(message: discord.Message, text: str, seconds: Optional[int] = None) -> None:
+    """Reply in the channel and @ the author. Replies stay (nothing auto-deletes).
+    The owner gets a crown and an [OWNER] tag. `seconds` is ignored and only kept so old
+    calls still work."""
+    who = message.author.mention
+    if message.author.id == OWNER_ID:
+        who = f"{OWNER_TAG} {who}"
     try:
         await message.channel.send(
-            f"{message.author.mention} {text}",
-            allowed_mentions=discord.AllowedMentions.none(),
-            **kwargs,
+            f"{who} {text}", allowed_mentions=discord.AllowedMentions.none()
         )
     except discord.HTTPException:
         pass
@@ -815,8 +820,8 @@ def short_list(lines: list[str]) -> str:
 async def handle_owner(message: discord.Message, command: str, rest: str) -> None:
     cid = message.channel.id
     tokens = rest.split()
-    # Confirmations stay in the channel; long lists and help clean themselves up.
-    say = lambda text, seconds=None: reply_temp(message, text, seconds=seconds)  # noqa: E731
+    # Every reply stays in the channel.
+    say = lambda text, seconds=None: reply_temp(message, text)  # noqa: E731
 
     if command == "owner":
         return await say(OWNER_HELP, 60)
@@ -972,7 +977,7 @@ async def prefix_hand(message: discord.Message, s: Session) -> None:
             "❌ I couldn't DM you. Open your DMs from this server, or use the **My hand** "
             "button or `/pocho hand`.",
         )
-    await reply_temp(message, "📬 I sent your hand to your DMs.", seconds=6)
+    await reply_temp(message, "📬 I sent your hand to your DMs.")
 
 
 # ---------------------------------------------------------------------------
