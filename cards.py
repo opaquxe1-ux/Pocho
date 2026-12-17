@@ -127,27 +127,18 @@ def _png(img: Image.Image) -> bytes:
 
 
 def table_png(top: Card, color: str, pending: int = 0) -> bytes:
-    """Banner with the draw pile and the top card, ringed in the current color."""
-    bw, bh = 520, 260
+    """Banner with just the top card, ringed in the current color."""
+    bw, bh = 260, 260
     cw, ch = 150, 225
     img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((0, 0, bw - 1, bh - 1), radius=28, fill=(30, 87, 58))
-    y = (bh - ch) // 2
-
-    pile_x = 80
-    back = _back(cw)
-    for k in (2, 1, 0):
-        img.alpha_composite(back, (pile_x - k * 5, y - k * 3))
-
-    top_x = 285
-    d.rounded_rectangle(
-        (top_x - 9, y - 9, top_x + cw + 8, y + ch + 8), radius=24, fill=FILL[color]
-    )
-    img.alpha_composite(card_image(top.code, cw), (top_x, y))
+    x, y = (bw - cw) // 2, (bh - ch) // 2
+    d.rounded_rectangle((x - 9, y - 9, x + cw + 8, y + ch + 8), radius=24, fill=FILL[color])
+    img.alpha_composite(card_image(top.code, cw), (x, y))
 
     if pending:
-        bx, by = pile_x + cw - 8, y + 18
+        bx, by = x + cw - 6, y + 20
         d.ellipse((bx - 32, by - 32, bx + 32, by + 32), fill=(200, 30, 30), outline=WHITE, width=4)
         _text(d, (bx, by), f"+{pending}", 30, WHITE)
     return _png(img)

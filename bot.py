@@ -140,7 +140,7 @@ def table_embed(s: Session) -> discord.Embed:
 
 
 def card_names(cards) -> str:
-    """Cards as text, grouped by color: "🟥 Red: 5, 9, Skip, Draw 2 ×2"."""
+    """Cards as text, grouped by color: "Red: 5, 9, Skip, Draw 2 ×2"."""
     counts = Counter(cards)
     lines = []
     for color in COLORS + [None]:
@@ -151,7 +151,7 @@ def card_names(cards) -> str:
             KIND_LABELS.get(c.kind, c.kind) + (f" ×{counts[c]}" if counts[c] > 1 else "")
             for c in group
         )
-        title = f"{COLOR_EMOJI[color]} **{COLOR_NAMES[color]}:**" if color else "🌈 **Wild:**"
+        title = f"**{COLOR_NAMES[color]}:**" if color else "**Wild:**"
         lines.append(f"{title} {names}")
     return "\n".join(lines) or "(no cards)"
 
@@ -162,14 +162,14 @@ def hand_text(g: Game, uid: int) -> str:
     text = f"**Your hand ({count} card{'s' if count != 1 else ''})**\n{card_names(cards)}"
     if g.winner is None and g.current == uid:
         playable = [c for c in sorted(set(cards), key=sort_key) if g.can_play(c)]
-        names = ", ".join(c.text for c in playable) or "none, so you'll have to Draw"
-        text += f"\n\n🟢 **Your turn.** ✅ Playable now: {names}"
+        names = ", ".join(c.name for c in playable) or "none, so you'll have to Draw"
+        text += f"\n\n**Your turn.** Playable now: {names}"
         if g.pending:
             text += f"\nA +{g.pending} penalty is active: stack a draw card or **Draw**."
         else:
             text += "\nPick a card below, use `/pocho play`, or **Draw** (ends your turn)."
     elif g.winner is None:
-        text += "\n\n⏳ Waiting for your turn."
+        text += "\n\nWaiting for your turn."
     return text
 
 
@@ -265,7 +265,7 @@ async def act(s: Session, interaction: discord.Interaction, fn, reply=None, foll
         if isinstance(interaction, PrefixContext):
             pass  # typed command: the reposted table is the only feedback
         elif interaction.type is discord.InteractionType.application_command:
-            content, view = reply(g) if reply else ("✅ Done.", None)
+            content, view = reply(g) if reply else ("Done.", None)
             await interaction.response.send_message(**private_send(g, uid, content, view))
         elif followup and reply is not None:
             await interaction.response.defer()
@@ -392,15 +392,15 @@ class HandView(discord.ui.View):
                 continue
             options = []
             for c in cards:
-                label = c.text + (f"  ×{counts[c]}" if counts[c] > 1 else "")
+                label = c.name + (f"  ×{counts[c]}" if counts[c] > 1 else "")
                 options.append(
                     discord.SelectOption(
                         label=label,
                         value=c.code,
-                        description="✅ playable" if g.can_play(c) else None,
+                        description="Playable" if g.can_play(c) else None,
                     )
                 )
-            name = f"{COLOR_EMOJI[color]} {COLOR_NAMES[color]}" if color else "🌈 Wild"
+            name = COLOR_NAMES[color] if color else "Wild"
             select = discord.ui.Select(placeholder=f"{name} cards", options=options)
             select.callback = self._make_callback(select)
             self.add_item(select)
@@ -415,7 +415,7 @@ class HandView(discord.ui.View):
         s = self.s
         uid = self.uid
         card = Card.from_code(code)
-        reply = hand_reply(f"✅ You played {card.text}.", uid)
+        reply = hand_reply(f"You played {card.name}.", uid)
 
         if card.color is None:
             # Wild: validate first, then ask for a color.
@@ -424,7 +424,7 @@ class HandView(discord.ui.View):
             except GameError as err:
                 return await interaction.response.send_message(f"❌ {err}", ephemeral=True)
             return await interaction.response.edit_message(
-                content=f"Pick a color for your {card.text}:",
+                content=f"Pick a color for your {card.name}:",
                 view=ColorView(s, uid, card),
             )
         await act(s, interaction, lambda g: g.play(uid, card), reply=reply)
@@ -438,7 +438,7 @@ class ColorView(discord.ui.View):
         self.card = card
         for color in COLORS:
             button = discord.ui.Button(
-                label=COLOR_NAMES[color], emoji=COLOR_EMOJI[color], style=discord.ButtonStyle.secondary
+                label=COLOR_NAMES[color], style=discord.ButtonStyle.secondary
             )
             button.callback = self._make_callback(color)
             self.add_item(button)
@@ -446,7 +446,7 @@ class ColorView(discord.ui.View):
     def _make_callback(self, color: str):
         async def callback(interaction: discord.Interaction):
             uid, card = self.uid, self.card
-            reply = hand_reply(f"✅ You played {card.text} and chose {COLOR_NAMES[color]}.", uid)
+            reply = hand_reply(f"You played {card.name} and chose {COLOR_NAMES[color]}.", uid)
             await act(self.s, interaction, lambda g: g.play(uid, card, color), reply=reply)
 
         return callback
@@ -602,7 +602,7 @@ async def play_cmd(interaction: discord.Interaction, card: str, color: Optional[
     uid = interaction.user.id
     await act(
         s, interaction, lambda g: g.play(uid, chosen, color),
-        reply=hand_reply(f"✅ You played {chosen.text}.", uid),
+        reply=hand_reply(f"You played {chosen.name}.", uid),
     )
 
 
