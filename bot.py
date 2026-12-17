@@ -299,13 +299,31 @@ class LobbyView(discord.ui.View):
             return await interaction.response.send_message(
                 f"Need at least {MIN_PLAYERS} players.", ephemeral=True
             )
+        if s.game is not None:
+            return await interaction.response.send_message(
+                "The game has already started.", ephemeral=True
+            )
         s.game = Game(list(s.players))
-        self.stop()
-        s.view = TableView(s)
         s.message = interaction.message
-        await interaction.response.edit_message(
-            embed=table_embed(s), attachments=[table_file(s.game)], view=s.view
-        )
+        table_view = TableView(s)
+        try:
+            await interaction.response.edit_message(
+                embed=table_embed(s), attachments=[table_file(s.game)], view=table_view
+            )
+        except discord.HTTPException:
+            # Most likely the bot is missing Attach Files / Embed Links here.
+            # Undo the start so the lobby keeps working and players can try again.
+            s.game = None
+            table_view.stop()
+            warning = (
+                "❌ I couldn't post the game table. Give me **Attach Files** and "
+                "**Embed Links** in this channel, then press Start again."
+            )
+            if interaction.response.is_done():
+                return await interaction.followup.send(warning, ephemeral=True)
+            return await interaction.response.send_message(warning, ephemeral=True)
+        s.view = table_view
+        self.stop()
 
 
 # ---------------------------------------------------------------------------
