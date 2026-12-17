@@ -765,12 +765,14 @@ class PrefixContext:
         await reply_temp(self.message, content or "")
 
 
-async def reply_temp(message: discord.Message, text: str, seconds: int = 10) -> None:
+async def reply_temp(message: discord.Message, text: str, seconds: Optional[int] = 10) -> None:
+    """Reply in the channel, deleted after `seconds` (None keeps it)."""
+    kwargs = {} if seconds is None else {"delete_after": seconds}
     try:
         await message.channel.send(
             f"{message.author.mention} {text}",
-            delete_after=seconds,
             allowed_mentions=discord.AllowedMentions.none(),
+            **kwargs,
         )
     except discord.HTTPException:
         pass
@@ -813,7 +815,8 @@ def short_list(lines: list[str]) -> str:
 async def handle_owner(message: discord.Message, command: str, rest: str) -> None:
     cid = message.channel.id
     tokens = rest.split()
-    say = lambda text, seconds=12: reply_temp(message, text, seconds=seconds)  # noqa: E731
+    # Confirmations stay in the channel; long lists and help clean themselves up.
+    say = lambda text, seconds=None: reply_temp(message, text, seconds=seconds)  # noqa: E731
 
     if command == "owner":
         return await say(OWNER_HELP, 60)
