@@ -9,6 +9,9 @@ Environment variables:
   BACKUP_REPO    (optional) private GitHub repo for backups, like yourname/pocho-backup
   BACKUP_TOKEN   (optional) fine-grained token with Contents read+write on that repo
   BACKUP_MINUTES (optional) how often to back up changed files (default 10)
+  UPDATE_REPO    (optional) repo to update the code from (default opaquxe1-ux/Pocho)
+  UPDATE_TOKEN   (optional) fine-grained token with Contents READ on that repo; turns on P update
+  RESTART_FILE   (optional) where a pending restart is remembered (default restart.json)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
   RATINGS_FILE   (optional) where ranked Elo is saved (default ratings.json)
@@ -34,6 +37,7 @@ from discord import app_commands
 
 from cards import table_png
 from backup import Backup, BackupError
+from updater import UpdateError, Updater
 from history import GameHistory
 from persist import ActiveStore
 from prefixes import DEFAULT_PREFIX, Prefixes, check_prefix, command_regex, spaced
@@ -70,6 +74,12 @@ RATINGS_PATH = os.environ.get("RATINGS_FILE", "ratings.json")
 PREFIXES_PATH = os.environ.get("PREFIXES_FILE", "prefixes.json")
 FLAGS_PATH = os.environ.get("FLAGS_FILE", "flags.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
+RESTART_PATH = os.environ.get("RESTART_FILE", "restart.json")
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+updater = Updater(
+    os.environ.get("UPDATE_REPO", "opaquxe1-ux/Pocho"), os.environ.get("UPDATE_TOKEN"),
+    os.environ.get("UPDATE_BRANCH", "main"), APP_DIR,
+)
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
     [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH],
@@ -1279,6 +1289,7 @@ class PochoBot(discord.Client):
         if not self._restart_notice_done:
             self._restart_notice_done = True
             await notify_restart(self)
+            await announce_back_online(self)
             asyncio.create_task(matchmaker_loop())
             if backup.enabled:
                 asyncio.create_task(backup_loop())
@@ -1320,6 +1331,22 @@ async def backup_loop() -> None:
             note_error("backup", err)
             print("Backup failed:", type(err).__name__)
         await asyncio.sleep(max(BACKUP_MINUTES, 1) * 60)
+
+
+async def announce_back_online(client: discord.Client) -> None:
+    """After `P restart` / `P update`, say so in the channel where it was asked."""
+    try:
+        with open(RESTART_PATH, encoding="utf-8") as f:
+            cid = int(f.read().strip())
+        os.remove(RESTART_PATH)
+    except (OSError, ValueError):
+        return
+    channel = client.get_channel(cid)
+    if channel is not None:
+        try:
+            await channel.send("✅ Back online.")
+        except discord.HTTPException:
+            pass
 
 
 async def notify_restart(client: discord.Client) -> None:
@@ -2055,7 +2082,7 @@ PREFIX_COMMANDS = {
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup",
-    "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix",
+    "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -2196,6 +2223,8 @@ OWNER_HELP = (
     f"`{PREFIX}addwin @user 3`, `{PREFIX}addloss @user 2`: add wins or losses (negative numbers remove them)\n"
     f"`{PREFIX}resetstats @user`: wipe their stats in this server\n"
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
+    f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
+    f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
     f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
     f"`{PREFIX}addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
     f"`{PREFIX}setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
@@ -2348,6 +2377,72 @@ def debug_text() -> str:
     return "\n".join(lines)
 
 
+_restarting = False
+
+
+def restart_process() -> None:
+    """Start the same program again in place. The host keeps seeing one running process."""
+    argv = [sys.executable] + list(getattr(sys, "orig_argv", [sys.executable] + sys.argv)[1:])
+    os.execv(sys.executable, argv)
+
+
+async def handle_restart(message: discord.Message, command: str, tokens: list[str], say) -> None:
+    """Owner: restart the bot without the host's restart button (update downloads new code first)."""
+    global _restarting
+    if _restarting:
+        return await say("⏳ Already restarting.")
+    force = tokens[:1] == ["force"]
+    live = {id(x): x for x in sessions.values() if x.game is not None}
+    if command == "update":
+        try:
+            names = await asyncio.to_thread(updater.update_sync)
+        except UpdateError as err:
+            return await say(f"❌ {err}")
+        except Exception as err:
+            note_error("update", err)
+            return await say(f"❌ Update failed ({type(err).__name__}). Nothing was changed.")
+        if not names:
+            return await say("✅ Already up to date. Nothing to install.")
+        if live and not force:
+            return await say(
+                f"✅ Installed {', '.join(names)}, but {len(live)} game(s) are running. "
+                f"Send `{PREFIX}restart force` when you want it to go live."
+            )
+        notes = ", ".join(names)
+        if "requirements.txt" in names:
+            notes += " (requirements.txt changed: a new library needs a real deploy on the host)"
+        await say(f"✅ Installed {notes}. Restarting...")
+    else:
+        if live and not force:
+            return await say(
+                f"⚠️ {len(live)} game(s) are running and would end. "
+                f"Use `{PREFIX}restart force` if you really want that."
+            )
+        await say("🔄 Restarting...")
+    _restarting = True
+    try:
+        with open(RESTART_PATH, "w", encoding="utf-8") as f:
+            f.write(str(message.channel.id))
+    except OSError:
+        pass
+    if backup.enabled:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(backup.backup_sync), 20)
+        except Exception as err:
+            note_error("backup", err)
+    try:
+        if bot_client is not None:
+            await asyncio.wait_for(bot_client.close(), 10)
+    except Exception:
+        pass
+    try:
+        restart_process()
+    except OSError as err:
+        # Couldn't relaunch; exit so a host that restarts crashed programs brings us back.
+        print("Restart failed:", type(err).__name__)
+        raise SystemExit(1)
+
+
 async def handle_owner(message: discord.Message, command: str, rest: str) -> None:
     cid = message.channel.id
     tokens = rest.split()
@@ -2451,6 +2546,9 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             return await say(f"❌ Use `{PREFIX}setelo @user 1500`.")
         ratings.set_elo(target, int(tokens[1]))
         return await say(f"✅ <@{target}> is now {ratings.rank_name(target)}, {ratings.elo(target)} {RATING_NAME}.")
+
+    if command in ("restart", "update"):
+        return await handle_restart(message, command, tokens, say)
 
     if command == "backup":
         try:
@@ -2566,7 +2664,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
-    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart",
 }
 
 
@@ -2585,6 +2683,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "end" and rest and not rest.isdigit():  # "end of the day" is just chat
         return None
+    if command == "restart" and rest and rest.lower() != "force":
+        return None  # "restart soon" is just chat
     return command, rest
 
 
