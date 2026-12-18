@@ -179,3 +179,34 @@ class Roles:
         except OSError as err:
             print(f"Couldn't save {self.path}: {err}")
             return False
+
+
+class Flags:
+    """Small on/off settings that survive a restart (like the owner's no-prefix mode)."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.data: dict[str, bool] = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                self.data = {str(k): bool(v) for k, v in loaded.items()}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as err:
+            print(f"Couldn't read {path}: {err}.")
+
+    def get(self, name: str) -> bool:
+        return self.data.get(name, False)
+
+    def set(self, name: str, value: bool) -> None:
+        self.data[name] = bool(value)
+        try:
+            folder = os.path.dirname(os.path.abspath(self.path))
+            fd, tmp = tempfile.mkstemp(dir=folder, prefix=".flags-", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+        except OSError as err:
+            print(f"Couldn't save {self.path}: {err}.")

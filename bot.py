@@ -9,6 +9,7 @@ Environment variables:
   BACKUP_REPO    (optional) private GitHub repo for backups, like yourname/pocho-backup
   BACKUP_TOKEN   (optional) fine-grained token with Contents read+write on that repo
   BACKUP_MINUTES (optional) how often to back up changed files (default 10)
+  FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
   RATINGS_FILE   (optional) where ranked Elo is saved (default ratings.json)
   HISTORY_FILE   (optional) where finished games are logged (default game_history.jsonl)
@@ -42,7 +43,7 @@ from ranked import (
     RANKED_POCHO_PENALTY, RANKED_POCHO_SECONDS, RANKED_TURN_SECONDS, RANKS, RATING_NAME,
     START_ELO, Ratings, penalty_split, tier_for,
 )
-from moderation import Blocklist, Roles, format_duration, parse_duration
+from moderation import Flags, Blocklist, Roles, format_duration, parse_duration
 from game import (
     COLOR_EMOJI,
     COLOR_NAMES,
@@ -67,10 +68,11 @@ ROLES_PATH = os.environ.get("ROLES_FILE", "roles.json")
 HISTORY_PATH = os.environ.get("HISTORY_FILE", "game_history.jsonl")
 RATINGS_PATH = os.environ.get("RATINGS_FILE", "ratings.json")
 PREFIXES_PATH = os.environ.get("PREFIXES_FILE", "prefixes.json")
+FLAGS_PATH = os.environ.get("FLAGS_FILE", "flags.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -87,6 +89,7 @@ MAX_IDLE = 2  # missed turns in a row before a player is removed
 history = GameHistory(HISTORY_PATH)
 ratings = Ratings(RATINGS_PATH)
 prefixes = Prefixes(PREFIXES_PATH)
+flags = Flags(FLAGS_PATH)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
 
@@ -2052,7 +2055,7 @@ PREFIX_COMMANDS = {
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup",
-    "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug",
+    "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -2192,6 +2195,7 @@ OWNER_HELP = (
     f"`{PREFIX}as @user play red 5`: run any normal command as that player (their hand is sent to you)\n"
     f"`{PREFIX}addwin @user 3`, `{PREFIX}addloss @user 2`: add wins or losses (negative numbers remove them)\n"
     f"`{PREFIX}resetstats @user`: wipe their stats in this server\n"
+    f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
     f"`{PREFIX}addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
     f"`{PREFIX}setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
@@ -2414,6 +2418,19 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
     if command == "debug":
         return await say(debug_text())
 
+    if command == "noprefix":
+        word = rest.strip().lower()
+        if word not in ("", "on", "off"):
+            return await say(f"❌ Use `{PREFIX}noprefix on` or `{PREFIX}noprefix off`.")
+        if word:
+            flags.set("noprefix", word == "on")
+        state = "ON" if flags.get("noprefix") else "off"
+        extra = (
+            " Your messages that start with a command word (like `draw`, `play red 5`, `bans`) now "
+            "run with no prefix. Turn it off with `noprefix off`."
+        ) if flags.get("noprefix") else ""
+        return await say(f"No-prefix mode is {state}.{extra}")
+
     if command == "addelo":
         target = parse_user(tokens[0]) if tokens else None
         try:
@@ -2544,11 +2561,38 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
     return f"✅ The prefix is now `{new}`. Try `{PREFIX}rules`. (`{PREFIX}prefix reset` goes back to `{DEFAULT_PREFIX}`.)"
 
 
+# Commands that take extra words. In the owner's no-prefix mode every other command must be sent
+# alone, so a normal sentence that happens to start with "end" or "draw" isn't taken as a command.
+NOPREFIX_WITH_ARGS = {
+    "play", "stats", "rank", "call", "prefix", "history", "ban", "unban", "blacklist", "remove",
+    "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end",
+}
+
+
+def match_noprefix(message) -> Optional[tuple[str, str]]:
+    """The owner's no-prefix mode: "draw", "play red 5", "ban @user 10m" work as commands."""
+    if message.author.id != OWNER_ID or not flags.get("noprefix"):
+        return None
+    parts = message.content.strip().split(None, 1)
+    if not parts:
+        return None
+    command = parts[0].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    if command not in PREFIX_COMMANDS | OWNER_COMMANDS | EMOJI_COMMANDS:
+        return None
+    if rest and command not in NOPREFIX_WITH_ARGS and command not in EMOJI_COMMANDS:
+        return None
+    if command == "end" and rest and not rest.isdigit():  # "end of the day" is just chat
+        return None
+    return command, rest
+
+
 async def handle_prefix(message: discord.Message) -> bool:
     """Run a prefix command if the message is one. Returns True if it was handled."""
     gid = getattr(message.guild, "id", None)
     use_prefix_of(gid)
-    parsed = match_command(message, gid)
+    parsed = match_command(message, gid) or match_noprefix(message)
     if parsed is None:
         return False
     command, rest = parsed
