@@ -173,9 +173,8 @@ def rules_embed() -> discord.Embed:
     e.add_field(
         name="Draw cards stack",
         value=(
-            "A Draw 2 can be answered with another Draw 2 or a Wild Draw 4. A Wild Draw 4 can "
-            "only be answered with another Wild Draw 4. Whoever can't answer draws the whole "
-            "pile and loses their turn."
+            "A Draw 2 or a Wild Draw 4 can be answered with another Draw 2 or Wild Draw 4, in any "
+            "order. Whoever can't answer draws the whole pile and loses their turn."
         ),
         inline=False,
     )
@@ -959,7 +958,8 @@ async def refresh(s: Session) -> None:
         await cancel_donation(s)
         if s.ranked:
             apply_ranked_result(s)
-        history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at)
+        history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at,
+                       ranked=s.ranked)
     else:
         start_clock(s)  # sets the deadline shown on the table
     new_slots = []
@@ -1435,7 +1435,7 @@ async def end_session(s: Session) -> None:
         cancel_calls(s)
         await cancel_donation(s)
         if s.game is not None and s.game.winner is None:
-            history.record(s.guild_id, s.channel_id, s.start_players, None, s.started_at)
+            history.record(s.guild_id, s.channel_id, s.start_players, None, s.started_at, ranked=s.ranked)
         for message, view in all_slots(s):
             if view:
                 view.stop()
@@ -1540,30 +1540,39 @@ async def end_cmd(interaction: discord.Interaction):
 
 
 def stats_text(guild_id: int, uid: int) -> str:
+    """Casual stats (this server) and ranked stats (all servers), kept apart."""
     st = history.stats(guild_id, uid)
-    if not st["games"]:
-        return f"<@{uid}> hasn't finished a game here yet."
-    last = st["last"]
-    text = (
-        f"**Stats for <@{uid}>**\n"
-        f"Games: {st['games']}, wins: {st['wins']}, win rate: {st['rate']}%"
-    )
-    if last is not None:
-        result = "won" if last["winner"] == uid else "lost"
-        text += f"\nLast game: {result} <t:{last['end']}:R>"
-    return text
+    lines = [f"**Pocho stats**\n<@{uid}>\n", "🃏 **Casual** (this server)"]
+    if st["games"]:
+        lines.append(f"Games: {st['games']}, wins: {st['wins']}, win rate: {st['rate']}%")
+        last = st["last"]
+        if last is not None:
+            result = "won" if last["winner"] == uid else "lost"
+            lines.append(f"Last game: {result} <t:{last['end']}:R>")
+    else:
+        lines.append("No finished casual games here yet.")
+    rk = ratings.stats(uid)
+    lines.append(f"\n🏆 **Ranked** (all servers)")
+    if rk["games"]:
+        rate = round(100 * rk["wins"] / rk["games"])
+        lines.append(f"{ratings.rank_name(uid)}, {rk['elo']} {RATING_NAME} (best: {rk['peak']})")
+        lines.append(f"Games: {rk['games']}, wins: {rk['wins']}, losses: {rk['losses']}, win rate: {rate}%")
+    else:
+        lines.append("No ranked games yet.")
+    return "\n".join(lines)
 
 
 def leaderboard_text(guild_id: int) -> str:
     rows = history.leaderboard(guild_id)
+    tip = f"\n\nRanked board: `{PREFIX}lb ranked`"
     if not rows:
-        return "No finished games here yet. Play one!"
+        return "**Casual leaderboard**\nNo finished casual games here yet. Play one!" + tip
     lines = [
         f"{n}. <@{uid}>: {wins} win{'s' if wins != 1 else ''} in {games} game{'s' if games != 1 else ''}"
         f" ({round(100 * wins / games)}%)"
         for n, (uid, wins, games) in enumerate(rows, 1)
     ]
-    return "**Pocho leaderboard**\n" + "\n".join(lines)
+    return "**Casual leaderboard** (this server)\n" + "\n".join(lines) + tip
 
 
 def history_text(guild_id: int) -> str:
@@ -1573,10 +1582,13 @@ def history_text(guild_id: int) -> str:
     lines = []
     for g in games:
         others = len(g["players"]) - 1
+        tag = " 🏆 ranked" if g.get("ranked") else ""
         if g["winner"] is None:
-            lines.append(f"<t:{g['end']}:R>: ended without a winner ({len(g['players'])} players)")
+            lines.append(f"<t:{g['end']}:R>{tag}: ended without a winner ({len(g['players'])} players)")
         else:
-            lines.append(f"<t:{g['end']}:R>: <@{g['winner']}> won against {others} other player{'s' if others != 1 else ''}")
+            lines.append(
+                f"<t:{g['end']}:R>{tag}: <@{g['winner']}> won against {others} other player{'s' if others != 1 else ''}"
+            )
     return "**Recent games**\n" + "\n".join(lines)
 
 
@@ -1678,9 +1690,13 @@ def ranked_leaderboard_text() -> str:
     rows = ratings.leaderboard(10)
     if not rows:
         return f"Nobody has played ranked yet. Open a lobby with `{PREFIX}ranked`."
-    lines = [
-        f"{n}. <@{uid}>: **{ratings.rank_name(uid)}**, {elo} {RATING_NAME}" for n, (uid, elo) in enumerate(rows, 1)
-    ]
+    lines = []
+    for n, (uid, elo) in enumerate(rows, 1):
+        st = ratings.stats(uid)
+        lines.append(
+            f"{n}. <@{uid}>: **{ratings.rank_name(uid)}**, {elo} {RATING_NAME}"
+            f" ({st['wins']}W / {st['losses']}L)"
+        )
     ladder = " → ".join(f"{name} {low}+" if low else name for name, low in RANKS)
     return "**Ranked leaderboard (all servers)**\n" + "\n".join(lines) + f"\n\nRanks: {ladder}"
 
@@ -1696,12 +1712,12 @@ async def ranked_cmd(interaction: discord.Interaction):
 @app_commands.describe(user="Leave empty for yourself")
 async def rank_cmd(interaction: discord.Interaction, user: Optional[discord.User] = None):
     target = user.id if user else interaction.user.id
-    await interaction.response.send_message(rank_text(target), allowed_mentions=discord.AllowedMentions.none())
+    await respond_info(interaction, rank_text(target))
 
 
 @pocho.command(name="rankedlb", description="The global ranked leaderboard")
 async def rankedlb_cmd(interaction: discord.Interaction):
-    await interaction.response.send_message(ranked_leaderboard_text(), allowed_mentions=discord.AllowedMentions.none())
+    await respond_info(interaction, ranked_leaderboard_text())
 
 
 def in_any_session(uid: int) -> bool:
@@ -1934,23 +1950,21 @@ NO_PINGS = discord.AllowedMentions.none()
 @app_commands.describe(user="Whose stats (default: you)")
 async def stats_cmd(interaction: discord.Interaction, user: Optional[discord.User] = None):
     target = user.id if user else interaction.user.id
-    await interaction.response.send_message(
-        stats_text(interaction.guild_id, target), allowed_mentions=NO_PINGS
-    )
+    await respond_info(interaction, stats_text(interaction.guild_id, target))
 
 
-@pocho.command(name="leaderboard", description="Top players in this server")
-async def leaderboard_cmd(interaction: discord.Interaction):
-    await interaction.response.send_message(
-        leaderboard_text(interaction.guild_id), allowed_mentions=NO_PINGS
-    )
+@pocho.command(name="leaderboard", description="Top players: casual (this server) or ranked (all servers)")
+@app_commands.describe(mode="casual (default) or ranked")
+@app_commands.choices(mode=[app_commands.Choice(name="casual", value="casual"), app_commands.Choice(name="ranked", value="ranked")])
+async def leaderboard_cmd(interaction: discord.Interaction, mode: Optional[str] = None):
+    if mode == "ranked":
+        return await respond_info(interaction, ranked_leaderboard_text())
+    await respond_info(interaction, leaderboard_text(interaction.guild_id))
 
 
 @pocho.command(name="history", description="The last games played in this server")
 async def history_cmd(interaction: discord.Interaction):
-    await interaction.response.send_message(
-        history_text(interaction.guild_id), allowed_mentions=NO_PINGS
-    )
+    await respond_info(interaction, history_text(interaction.guild_id))
 
 
 @pocho.command(name="call", description="Host: switch the Pocho (last card) call on or off before the game")
@@ -2157,6 +2171,53 @@ async def send_embed(message: discord.Message, embed: discord.Embed) -> None:
         pass
 
 
+def info_embeds(text: str, title: Optional[str] = None, footer: Optional[str] = None) -> list[discord.Embed]:
+    """Turn a text answer into one or more embeds. A leading **Bold** line becomes the title."""
+    lines = text.strip().split("\n")
+    if title is None:
+        m = re.match(r"^\*\*(.+?)\*\*\s*(.*)$", lines[0])
+        if m and "<@" not in m.group(1):
+            title = m.group(1)
+            lines[0] = m.group(2)
+    body = "\n".join(lines).strip()
+    chunks = split_message(body, 3900) if body else [""]
+    out = []
+    for i, chunk in enumerate(chunks):
+        e = discord.Embed(description=chunk or None, color=discord.Color.blurple())
+        if i == 0 and title:
+            e.title = title[:256]
+        if i == len(chunks) - 1 and footer:
+            e.set_footer(text=footer[:2000])
+        out.append(e)
+    return out
+
+
+def footer_for(user) -> str:
+    """'Requested by 👑 [OWNER] Name' (plain text: footers can't show custom emojis)."""
+    uid = getattr(user, "id", 0)
+    tag = "👑 [OWNER] " if uid == OWNER_ID else ("🧪 [TESTER] " if roles.has("tester", uid) else "")
+    name = getattr(user, "display_name", None)
+    name = name if isinstance(name, str) else ""
+    return f"Requested by {tag}{name}".strip()
+
+
+async def send_info(message: discord.Message, text: str, title: Optional[str] = None) -> None:
+    """Post an information answer (commands, stats, lists...) as an embed, like the rules."""
+    embeds = info_embeds(text, title, footer_for(message.author))
+    try:
+        for e in embeds:
+            await message.channel.send(embed=e)
+    except discord.HTTPException:
+        pass
+
+
+async def respond_info(interaction: discord.Interaction, text: str, title: Optional[str] = None) -> None:
+    embeds = info_embeds(text, title, footer_for(interaction.user))
+    await interaction.response.send_message(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
+    for e in embeds[1:]:
+        await interaction.followup.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
 async def send_public(message: discord.Message, text: str) -> None:
     """A normal channel message that stays (everyone can read it)."""
     try:
@@ -2184,11 +2245,12 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}leave`: leave the lobby or game\n"
         f"Down to one card? Just type `pocho` (or `{PREFIX}pocho`) within {POCHO_SECONDS} seconds, or draw 2. "
         f"The host turns this on or off in the lobby with the button or `{PREFIX}call on` / `{PREFIX}call off`.\n"
-        f"`{PREFIX}stats` (or `{PREFIX}stats @user`), `{PREFIX}leaderboard` (`{PREFIX}lb`), "
-        f"`{PREFIX}history`: wins, top players, recent games\n"
+        f"`{PREFIX}stats` (or `{PREFIX}stats @user`): casual and ranked stats, shown separately\n"
+        f"`{PREFIX}leaderboard` (`{PREFIX}lb`): casual top players here; `{PREFIX}lb ranked` for the ranked board\n"
+        f"`{PREFIX}history`: recent games\n"
         f"`{PREFIX}ranked`: open a ranked lobby (fixed rules, {RATING_NAME} and ranks)\n"
         f"`{PREFIX}queue`: search for a ranked match against players from any server (`{PREFIX}unqueue` cancels)\n"
-        f"`{PREFIX}rank` (or `{PREFIX}rank @user`), `{PREFIX}rlb`: your rank, and the global ranked leaderboard\n"
+        f"`{PREFIX}rank` (or `{PREFIX}rank @user`), `{PREFIX}rlb` (same as `{PREFIX}lb ranked`): your rank, and the global ranked leaderboard\n"
         f"`{PREFIX}rematch`: after a game, open a lobby with the same players\n"
         f"`{PREFIX}end`: end the game (host or moderator)\n"
         f"`{PREFIX}rules`: show the rules\n"
@@ -2251,7 +2313,9 @@ async def handle_emoji(message, command, tokens, say) -> None:
         if command == "emojis":
             emojis = await client.fetch_application_emojis()
             lines = [f"{e} `{e.name}`" for e in emojis]
-            return await say(short_list(lines) if lines else "The bot has no emojis yet.")
+            if not lines:
+                return await say("The bot has no emojis yet.")
+            return await send_info(message, short_list(lines), "Bot emojis")
 
         if command == "delemoji":
             if not tokens:
@@ -2313,10 +2377,13 @@ def split_message(text: str, limit: int = 1900) -> list[str]:
 async def send_owner_help(message, args, say) -> None:
     """P oc: DM the owner the list. P oc v: post it here. P oc dm @user: DM it to them."""
     mode = args[0].lower() if args else "me"
-    pieces = split_message(OWNER_HELP)
+    embeds = info_embeds(OWNER_HELP)
     if mode in ("v", "visible", "here", "show"):
-        for piece in pieces:
-            await send_public(message, piece)
+        for e in embeds:
+            try:
+                await message.channel.send(embed=e)
+            except discord.HTTPException:
+                pass
         return
     if mode == "dm":
         target = OWNER_ID
@@ -2335,8 +2402,8 @@ async def send_owner_help(message, args, say) -> None:
             user = await bot_client.fetch_user(target)
         else:
             return await say("❌ The bot isn't ready yet.")
-        for piece in pieces:
-            await user.send(piece)
+        for e in embeds:
+            await user.send(embed=e)
     except discord.HTTPException:
         return await say(
             "❌ I couldn't DM that person. They need DMs from server members turned on, "
@@ -2461,14 +2528,18 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             lines.append(f"{emo('pocho_blacklist', '🚫')} <@{uid}> `{uid}`: blacklisted")
         for uid, left in sorted(blocklist.active_bans().items()):
             lines.append(f"{emo('pocho_ban', '⏳')} <@{uid}> `{uid}`: {format_duration(left)} left")
-        return await say(short_list(lines) if lines else "Nobody is banned or blacklisted.", 30)
+        if not lines:
+            return await say("Nobody is banned or blacklisted.")
+        return await send_info(message, short_list(lines), "Bans and blacklist")
 
     if command == "games":
         lines = []
         for s in {id(x): x for x in sessions.values()}.values():
             state = f"{len(s.game.players)} playing" if s.game else f"lobby, {len(s.players)} joined"
             lines.append(f"`{s.channel_id}` {s.where or 'unknown'}: {state}")
-        return await say(short_list(lines) if lines else "No games or lobbies are running.", 30)
+        if not lines:
+            return await say("No games or lobbies are running.")
+        return await send_info(message, short_list(lines), "Games and lobbies")
 
     if command == "as":
         target = parse_user(tokens[0]) if tokens else None
@@ -2511,7 +2582,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         )
 
     if command == "debug":
-        return await say(debug_text())
+        return await send_info(message, debug_text())
 
     if command == "noprefix":
         word = rest.strip().lower()
@@ -2662,7 +2733,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 # Commands that take extra words. In the owner's no-prefix mode every other command must be sent
 # alone, so a normal sentence that happens to start with "end" or "draw" isn't taken as a command.
 NOPREFIX_WITH_ARGS = {
-    "play", "stats", "rank", "call", "prefix", "history", "ban", "unban", "blacklist", "remove",
+    "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart",
 }
@@ -2685,6 +2756,12 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "restart" and rest and rest.lower() != "force":
         return None  # "restart soon" is just chat
+    if rest and command in ("stats", "rank") and not USER_TOKEN.fullmatch(rest.split()[0]):
+        return None  # "stats are cool" is just chat
+    if rest and command in ("lb", "leaderboard") and rest.lower() not in ("ranked", "rank", "r"):
+        return None
+    if rest and command == "history":
+        return None
     return command, rest
 
 
@@ -2721,17 +2798,21 @@ async def handle_prefix(message: discord.Message) -> bool:
     elif command in OWNER_COMMANDS or command in EMOJI_COMMANDS:
         await handle_owner(message, command, rest)
     elif command == "commands":
-        await reply_temp(message, commands_text(uid))
+        await send_info(message, commands_text(uid))
     elif command in ("stats", "leaderboard", "lb", "history"):
         gid = getattr(message.guild, "id", 0)
         if command == "stats":
             target = parse_user(rest.split()[0]) if rest.split() else uid
-            text = stats_text(gid, target) if target else "❌ Say who: a mention or a user ID, or leave it empty for yourself."
+            if not target:
+                return await reply_temp(message, "❌ Say who: a mention or a user ID, or leave it empty for yourself.") or True
+            text = stats_text(gid, target)
         elif command == "history":
             text = history_text(gid)
+        elif rest.lower() in ("ranked", "rank", "r"):
+            text = ranked_leaderboard_text()
         else:
             text = leaderboard_text(gid)
-        await reply_temp(message, text)
+        await send_info(message, text)
     elif command == "leave":
         error = await leave_channel_game(cid, uid)
         await reply_temp(message, error or "You left the game.")
@@ -2766,9 +2847,12 @@ async def handle_prefix(message: discord.Message) -> bool:
         await reply_temp(message, leave_queue(uid))
     elif command == "rank":
         target = parse_user(rest.split()[0]) if rest.split() else uid
-        await reply_temp(message, rank_text(target) if target else "❌ Say who: a mention or a user ID, or leave it empty for yourself.")
+        if target:
+            await send_info(message, rank_text(target))
+        else:
+            await reply_temp(message, "❌ Say who: a mention or a user ID, or leave it empty for yourself.")
     elif command == "rlb":
-        await reply_temp(message, ranked_leaderboard_text())
+        await send_info(message, ranked_leaderboard_text())
     elif command == "prefix":
         can = (
             uid == OWNER_ID or getattr(message, "owner_proxy", False) is True

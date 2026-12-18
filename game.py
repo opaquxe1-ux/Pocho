@@ -3,8 +3,8 @@
 Pure Python with no Discord code in here, so it is easy to test and to tweak.
 
 House rules implemented:
-  * Draw cards stack. A Draw 2 can be answered with a Draw 2 or a Wild Draw 4.
-    A Wild Draw 4 can only be answered with another Wild Draw 4.
+  * Draw cards stack. A Draw 2 or a Wild Draw 4 can be answered with either a Draw 2 or a
+    Wild Draw 4, in any order.
     If you can't (or don't want to) stack, you draw the whole pile and lose your turn.
   * Reverse acts like Skip with 2 players.
   * Wild Draw 4 can be played at any time (no challenges).
@@ -134,11 +134,7 @@ class Game:
         return sorted(self.hands[player], key=sort_key)
 
     def can_stack(self, card: Card) -> bool:
-        if self.pending_kind == "+2":
-            return card.kind in ("+2", "+4")
-        if self.pending_kind == "+4":
-            return card.kind == "+4"
-        return False
+        return bool(self.pending_kind) and card.kind in ("+2", "+4")
 
     def finishes_with_draw_card(self, card: Card, player: int | None) -> bool:
         """Strict finish: a +2 or +4 can't be your last card."""

@@ -24,7 +24,7 @@ class GameHistory:
             print(f"Couldn't read {path}: {err}.")
 
     def record(self, guild_id: int, channel_id: int, players: list[int], winner: Optional[int],
-               started: float, now: Optional[float] = None) -> dict:
+               started: float, now: Optional[float] = None, ranked: bool = False) -> dict:
         """Log a game. winner=None means it was ended without a winner."""
         now = time.time() if now is None else now
         entry = {
@@ -32,6 +32,8 @@ class GameHistory:
             "winner": None if winner is None else int(winner),
             "start": int(started), "end": int(now),
         }
+        if ranked:
+            entry["ranked"] = True
         return self._append(entry)
 
     def _append(self, entry: dict) -> dict:
@@ -68,6 +70,8 @@ class GameHistory:
             if e["guild"] != guild_id:
                 continue
             kind = e.get("type", "game")
+            if kind == "game" and bool(e.get("ranked")):
+                continue  # ranked games are counted separately (see Ratings)
             if kind == "game" and e["winner"] is not None:
                 for p in e["players"]:
                     r = row(p)
@@ -98,4 +102,8 @@ class GameHistory:
 
     def recent(self, guild_id: int, limit: int = 10) -> list[dict]:
         games = [g for g in self.games if g["guild"] == guild_id and g.get("type", "game") == "game"]
+        return games[-limit:][::-1]
+
+    def recent_ranked(self, limit: int = 10) -> list[dict]:
+        games = [g for g in self.games if g.get("type", "game") == "game" and g.get("ranked")]
         return games[-limit:][::-1]
