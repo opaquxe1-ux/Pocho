@@ -9,6 +9,7 @@ Environment variables:
   BACKUP_REPO    (optional) private GitHub repo for backups, like yourname/pocho-backup
   BACKUP_TOKEN   (optional) fine-grained token with Contents read+write on that repo
   BACKUP_MINUTES (optional) how often to back up changed files (default 10)
+  PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
   RATINGS_FILE   (optional) where ranked Elo is saved (default ratings.json)
   HISTORY_FILE   (optional) where finished games are logged (default game_history.jsonl)
   POCHO_SECONDS  (optional) seconds a player has to say Pocho at one card left (default 30)
@@ -17,6 +18,7 @@ Environment variables:
   BLOCKLIST_FILE (optional) where bans and the blacklist are saved (default blocklist.json)
 """
 import asyncio
+import contextvars
 import io
 import os
 import random
@@ -33,6 +35,7 @@ from cards import table_png
 from backup import Backup, BackupError
 from history import GameHistory
 from persist import ActiveStore
+from prefixes import DEFAULT_PREFIX, Prefixes, check_prefix, command_regex, spaced
 from matchmaking import START_AFTER, Entry, Queue
 from ranked import (
     DONATE_SECONDS, RANKED_DECKS, RANKED_HAND_SIZE, RANKED_MAX_PLAYERS, RANKED_MIN_PLAYERS,
@@ -63,10 +66,11 @@ BLOCKLIST_PATH = os.environ.get("BLOCKLIST_FILE", "blocklist.json")
 ROLES_PATH = os.environ.get("ROLES_FILE", "roles.json")
 HISTORY_PATH = os.environ.get("HISTORY_FILE", "game_history.jsonl")
 RATINGS_PATH = os.environ.get("RATINGS_FILE", "ratings.json")
+PREFIXES_PATH = os.environ.get("PREFIXES_FILE", "prefixes.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -82,6 +86,7 @@ POCHO_WORD = re.compile(r"\W*pocho\W*", re.IGNORECASE)
 MAX_IDLE = 2  # missed turns in a row before a player is removed
 history = GameHistory(HISTORY_PATH)
 ratings = Ratings(RATINGS_PATH)
+prefixes = Prefixes(PREFIXES_PATH)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
 
@@ -94,20 +99,41 @@ EMBED_COLORS = {
     "B": discord.Color.blue(),
 }
 
-PREFIX = "P"  # typed as "P hand" (any capitalization) or ".hand"
-DOT = "."
+_current_prefix: contextvars.ContextVar = contextvars.ContextVar("prefix", default=DEFAULT_PREFIX)
+
+
+class _DynamicPrefix:
+    """Stands for the command prefix of the server being answered. Written inside help text as
+    {PREFIX} and shown as "P " (letters need a space after them) or "!" (symbols don't)."""
+
+    @property
+    def bare(self) -> str:
+        return _current_prefix.get()
+
+    def __format__(self, spec: str) -> str:
+        return spaced(_current_prefix.get())
+
+    __str__ = __repr__ = lambda self: spaced(_current_prefix.get())
+
+
+PREFIX = _DynamicPrefix()
+
+
+def use_prefix_of(guild_id) -> None:
+    """Make the help text in this task use that server's prefix."""
+    _current_prefix.set(prefixes.get(guild_id))
 prefix_enabled = False  # set at startup, depending on the Message Content intent
 
 
 def typed_commands_text() -> str:
     return (
-        f"`{PREFIX} start` opens a lobby; once 2 to {MAX_PLAYERS} have joined (`{PREFIX} join`), "
+        f"`{PREFIX}start` opens a lobby; once 2 to {MAX_PLAYERS} have joined (`{PREFIX}join`), "
         f"the host types it again to begin.\n"
-        f"`{PREFIX} hand` (sent to your DMs), `{PREFIX} draw`, `{PREFIX} leave`, `{PREFIX} rematch`, "
-        f"`{PREFIX} end`\n"
-        f"`{PREFIX} play red 5`, `{PREFIX} play blue skip`, `{PREFIX} play red +2`, "
-        f"`{PREFIX} play wild green`\n"
-        f"You can use a dot instead, with no space: `{DOT}start`, `{DOT}play r2`, `{DOT}draw`."
+        f"`{PREFIX}hand` (sent to your DMs), `{PREFIX}draw`, `{PREFIX}leave`, `{PREFIX}rematch`, "
+        f"`{PREFIX}end`\n"
+        f"`{PREFIX}play red 5`, `{PREFIX}play blue skip`, `{PREFIX}play red +2`, "
+        f"`{PREFIX}play wild green`\n"
+        f"Admins can change the prefix with `{PREFIX}prefix`."
     )
 
 
@@ -150,7 +176,7 @@ def rules_embed() -> discord.Embed:
         value=(
             f"If the host leaves it on, the moment you play your second-to-last card you have "
             f"**{POCHO_SECONDS} seconds** to say **Pocho** in the channel. Just typing `pocho` is "
-            f"enough (`{PREFIX} pocho` works too). The game keeps going meanwhile. Forget, and you "
+            f"enough (`{PREFIX}pocho` works too). The game keeps going meanwhile. Forget, and you "
             f"draw **2 cards**. The host switches it on or off in the lobby, before the game starts."
         ),
         inline=False,
@@ -158,22 +184,22 @@ def rules_embed() -> discord.Embed:
     e.add_field(
         name=f"Ranked ({RATING_NAME} and ranks)",
         value=(
-            f"Open one with `{PREFIX} ranked` or `/pocho ranked`. The rules are fixed:\n"
+            f"Open one with `{PREFIX}ranked` or `/pocho ranked`. The rules are fixed:\n"
             + RANKED_RULES_TEXT
             + f"\n**Ranks** (each is 5 to 1, 100 {RATING_NAME} per division; Diamond is 3 to 1): "
             + ", ".join(name for name, _low in RANKS)
             + f" (from {RANKS[-1][1]}, numbered). A win gives 20 to 110 {RATING_NAME}: more at lower ranks "
             f"and with a higher win rate. A loss or leaving costs at most 15. See yours with "
-            f"`{PREFIX} rank`, the top with `{PREFIX} rlb`."
+            f"`{PREFIX}rank`, the top with `{PREFIX}rlb`."
         ),
         inline=False,
     )
     e.add_field(
         name="Cross-server matchmaking",
         value=(
-            f"`{PREFIX} queue` (or `/pocho queue`) in any channel. Players from any server with a "
+            f"`{PREFIX}queue` (or `/pocho queue`) in any channel. Players from any server with a "
             f"similar {RATING_NAME} are matched, 2 to {RANKED_MAX_PLAYERS}. Everyone sees the same live "
-            f"table in their own channel and plays from there. `{PREFIX} unqueue` cancels."
+            f"table in their own channel and plays from there. `{PREFIX}unqueue` cancels."
         ),
         inline=False,
     )
@@ -253,6 +279,7 @@ class GuardedView(discord.ui.View):
                 item.emoji = custom_emojis.get(slot) or default
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        use_prefix_of(interaction.guild_id)
         msg = block_message(interaction.user.id)
         if msg:
             await interaction.response.send_message(msg, ephemeral=True)
@@ -264,6 +291,7 @@ class PochoTree(app_commands.CommandTree):
     """Same guard for slash commands."""
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        use_prefix_of(interaction.guild_id)
         msg = block_message(interaction.user.id)
         if msg:
             await interaction.response.send_message(msg, ephemeral=True)
@@ -429,8 +457,8 @@ def lobby_embed(s: Session) -> discord.Embed:
     )
     e.set_footer(
         text=(
-            f"Join with the button or `{PREFIX} join`. The host starts with the button or by typing "
-            f"`{PREFIX} start` again (needs {MIN_PLAYERS}+ players)."
+            f"Join with the button or `{PREFIX}join`. The host starts with the button or by typing "
+            f"`{PREFIX}start` again (needs {MIN_PLAYERS}+ players)."
         ).replace("`", "")
     )
     return e
@@ -1308,7 +1336,7 @@ async def notify_restart(client: discord.Client) -> None:
                 pass
             await channel.send(
                 "🔄 The bot restarted, so the game here ended. "
-                f"Start a new one with `/pocho start` or `{PREFIX} start`."
+                f"Start a new one with `/pocho start` or `{PREFIX}start`."
             )
         except discord.HTTPException:
             continue
@@ -1347,7 +1375,7 @@ async def open_lobby(
     if cid in sessions:
         return f"There's already a lobby or game in this channel. Use /pocho end to close it."
     if queue.get(user_id):
-        return f"You're in the ranked queue. Leave it first with `{PREFIX} unqueue`."
+        return f"You're in the ranked queue. Leave it first with `{PREFIX}unqueue`."
     s = Session(user_id, cid)
     s.ranked = ranked
     s.call_rule = True if ranked else (call_rule and POCHO_SECONDS > 0)
@@ -1526,7 +1554,7 @@ async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
     """Add `uid` to the lobby in this channel. Returns an error message, or None on success."""
     s = sessions.get(channel_id)
     if s is None:
-        return f"There's no lobby here. Open one with `{PREFIX} start`."
+        return f"There's no lobby here. Open one with `{PREFIX}start`."
     async with s.lock:
         if sessions.get(channel_id) is not s:
             return "That lobby was just closed."
@@ -1535,7 +1563,7 @@ async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
         if uid in s.players:
             return "You're already in the lobby."
         if queue.get(uid):
-            return f"You're in the ranked queue. Leave it first with `{PREFIX} unqueue`."
+            return f"You're in the ranked queue. Leave it first with `{PREFIX}unqueue`."
         if len(s.players) >= s.max_players:
             return "The lobby is full."
         s.players.append(uid)
@@ -1557,7 +1585,7 @@ async def start_game_from_command(s: Session, uid: int) -> Optional[str]:
         if len(s.players) < MIN_PLAYERS:
             return (
                 f"Need at least {MIN_PLAYERS} players. Others can join with "
-                f"`{PREFIX} join` or the Join button."
+                f"`{PREFIX}join` or the Join button."
             )
         seats = list(s.players)
         random.shuffle(seats)  # random first player and turn order
@@ -1581,7 +1609,7 @@ async def start_game_from_command(s: Session, uid: int) -> Optional[str]:
             view.stop()
             return (
                 "I couldn't post the game table. Give me **Attach Files** and **Embed Links** "
-                f"in this channel, then type `{PREFIX} start` again."
+                f"in this channel, then type `{PREFIX}start` again."
             )
         old_message, old_view = s.message, s.view
         s.message, s.view = new_message, view
@@ -1607,7 +1635,7 @@ def rank_text(uid: int) -> str:
     if not st["games"]:
         return (
             f"<@{uid}> hasn't played ranked yet: **{tier_for(START_ELO)}**, {START_ELO} {RATING_NAME}. "
-            f"Open a ranked lobby with `{PREFIX} ranked`."
+            f"Open a ranked lobby with `{PREFIX}ranked`."
         )
     return (
         f"**<@{uid}>: {ratings.rank_name(uid)}**, {st['elo']} {RATING_NAME}\n"
@@ -1619,7 +1647,7 @@ def rank_text(uid: int) -> str:
 def ranked_leaderboard_text() -> str:
     rows = ratings.leaderboard(10)
     if not rows:
-        return "Nobody has played ranked yet. Open a lobby with `" + PREFIX + " ranked`."
+        return f"Nobody has played ranked yet. Open a lobby with `{PREFIX}ranked`."
     lines = [
         f"{n}. <@{uid}>: **{ratings.rank_name(uid)}**, {elo} {RATING_NAME}" for n, (uid, elo) in enumerate(rows, 1)
     ]
@@ -1657,13 +1685,13 @@ def join_queue(channel, uid: int, name: str) -> str:
     if in_any_session(uid):
         return "❌ You're already in a lobby or game."
     if queue.get(uid):
-        return f"❌ You're already searching. Cancel with `{PREFIX} unqueue`."
+        return f"❌ You're already searching. Cancel with `{PREFIX}unqueue`."
     elo = ratings.elo(uid)
     queue.add(Entry(uid, elo, channel, channel.id, name, time.time()))
     return (
         f"🔎 <@{uid}> is searching for a ranked match ({ratings.rank_name(uid)}, {elo} {RATING_NAME}). "
         f"{len(queue)} in the queue. It starts when 2+ players with a similar rating are found "
-        f"(after {START_AFTER}s, or at once with {RANKED_MAX_PLAYERS}). Cancel with `{PREFIX} unqueue`."
+        f"(after {START_AFTER}s, or at once with {RANKED_MAX_PLAYERS}). Cancel with `{PREFIX}unqueue`."
     )
 
 
@@ -1684,7 +1712,7 @@ async def start_cross_match(group: list[Entry]) -> Optional[Session]:
     ready = []
     for e in group:
         if e.channel_id in sessions or in_any_session(e.uid):
-            await notify_entry(e, f"<@{e.uid}> your ranked search was cancelled because this channel or you are busy with a game. Search again with `{PREFIX} queue`.")
+            await notify_entry(e, f"<@{e.uid}> your ranked search was cancelled because this channel or you are busy with a game. Search again with `{PREFIX}queue`.")
         else:
             ready.append(e)
     if len(ready) < 2:
@@ -1748,7 +1776,7 @@ async def start_cross_match(group: list[Entry]) -> Optional[Session]:
 async def matchmaker_tick(now: Optional[float] = None) -> None:
     now = time.time() if now is None else now
     for e in queue.expired(now):
-        await notify_entry(e, f"<@{e.uid}> no match was found, so your ranked search ended. Search again with `{PREFIX} queue`.")
+        await notify_entry(e, f"<@{e.uid}> no match was found, so your ranked search ended. Search again with `{PREFIX}queue`.")
     while True:
         group = queue.find_match(now)
         if not group:
@@ -1792,7 +1820,7 @@ async def start_or_open(channel, uid: int) -> tuple[Optional[str], str]:
     if uid not in (s.host, OWNER_ID):
         if uid in s.players:
             return f"Only the host (<@{s.host}>) can start the game.", ""
-        return f"There's already a lobby here. Type `{PREFIX} join` to join it.", ""
+        return f"There's already a lobby here. Type `{PREFIX}join` to join it.", ""
     return await start_game_from_command(s, uid), "started"
 
 
@@ -1800,15 +1828,15 @@ async def set_call_rule_command(channel_id: int, uid: int, arg: str) -> tuple[Op
     """`P call on|off`: the host switches the Pocho call before the game. Returns (error, ok text)."""
     s = sessions.get(channel_id)
     if s is None:
-        return f"There's no lobby here. Open one with `{PREFIX} start`.", ""
+        return f"There's no lobby here. Open one with `{PREFIX}start`.", ""
     if s.ranked:
         return "Ranked rules can't be changed. The Pocho call is always on in ranked.", ""
     word = arg.strip().lower()
     state = f"The Pocho call is {'on' if s.call_rule else 'off'}."
     if word == "":
-        return None, state + f" Change it with `{PREFIX} call on` or `{PREFIX} call off` before the game starts."
+        return None, state + f" Change it with `{PREFIX}call on` or `{PREFIX}call off` before the game starts."
     if word not in ("on", "off", "yes", "no", "true", "false"):
-        return f"Use `{PREFIX} call on` or `{PREFIX} call off`.", ""
+        return f"Use `{PREFIX}call on` or `{PREFIX}call off`.", ""
     if s.game is not None:
         return "The Pocho call can only be changed before the game starts.", ""
     if uid not in (s.host, OWNER_ID):
@@ -1911,6 +1939,15 @@ async def pocho_cmd(interaction: discord.Interaction):
         await interaction.response.send_message("You don't need to call Pocho right now.", ephemeral=True)
 
 
+@pocho.command(name="prefix", description="Show or change the typed-command prefix of this server")
+@app_commands.describe(new="The new prefix, like ! or pc. Type reset to go back to P.")
+async def prefix_cmd(interaction: discord.Interaction, new: Optional[str] = None):
+    can = interaction.user.id == OWNER_ID or interaction.permissions.manage_guild
+    await interaction.response.send_message(
+        change_prefix(interaction.guild_id, can, new or ""), ephemeral=not new
+    )
+
+
 @pocho.command(name="rules", description="Show the Pocho rules")
 async def rules_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(embed=rules_embed())
@@ -1995,11 +2032,20 @@ async def draw_cmd(interaction: discord.Interaction):
 # Prefix commands ("p draw", "p play red 5", ...). Needs the Message Content intent.
 # ---------------------------------------------------------------------------
 
-PREFIX_RE = re.compile(
-    rf"^(?:{re.escape(PREFIX)}\s+|{re.escape(DOT)}\s*)(\w+)\s*(.*)$", re.IGNORECASE | re.DOTALL
-)
+def match_command(message_or_text, guild_id) -> Optional[tuple[str, str]]:
+    """Split "P play red 5" / "!play red 5" / "@Pocho play red 5" into (command, rest), or None.
+    Uses the server's prefix; mentioning the bot always works too, so a wrong prefix can be fixed."""
+    text = (message_or_text if isinstance(message_or_text, str) else message_or_text.content).strip()
+    if bot_client is not None and getattr(bot_client, "user", None) is not None:
+        mention = re.match(rf"^<@!?{bot_client.user.id}>\s*(\w+)\s*(.*)$", text, re.DOTALL)
+        if mention:
+            return mention.group(1).lower(), mention.group(2).strip()
+    m = prefixes.regex(guild_id).match(text)
+    return (m.group(1).lower(), m.group(2).strip()) if m else None
+
+
 PREFIX_COMMANDS = {
-    "start", "end", "rules", "help", "hand", "play", "draw", "commands", "leave", "rematch",
+    "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue",
 }
@@ -2097,63 +2143,63 @@ def parse_user(text: str) -> Optional[int]:
 
 def commands_text(uid: int) -> str:
     text = (
-        f"**Commands** (start them with `{PREFIX}` or `{DOT}`, like `{PREFIX} draw` or `{DOT}draw`)\n"
-        f"`{PREFIX} start`: open a lobby in this channel. Once 2 to {MAX_PLAYERS} players have "
+        f"**Commands** (start them with `{PREFIX.bare}`, like `{PREFIX}draw`)\n"
+        f"`{PREFIX}start`: open a lobby in this channel. Once 2 to {MAX_PLAYERS} players have "
         f"joined, the host types it again to begin\n"
-        f"`{PREFIX} join`: join the lobby\n"
-        f"`{PREFIX} hand`: your cards, sent to your DMs\n"
-        f"`{PREFIX} play red 5`: play a card (`{PREFIX} play blue skip`, `{PREFIX} play red +2`, "
-        f"`{PREFIX} play wild green`)\n"
-        f"`{PREFIX} draw`: draw a card (ends your turn)\n"
-        f"`{PREFIX} leave`: leave the lobby or game\n"
-        f"Down to one card? Just type `pocho` (or `{PREFIX} pocho`) within {POCHO_SECONDS} seconds, or draw 2. "
-        f"The host turns this on or off in the lobby with the button or `{PREFIX} call on` / `{PREFIX} call off`.\n"
-        f"`{PREFIX} stats` (or `{PREFIX} stats @user`), `{PREFIX} leaderboard` (`{PREFIX} lb`), "
-        f"`{PREFIX} history`: wins, top players, recent games\n"
-        f"`{PREFIX} ranked`: open a ranked lobby (fixed rules, {RATING_NAME} and ranks)\n"
-        f"`{PREFIX} queue`: search for a ranked match against players from any server (`{PREFIX} unqueue` cancels)\n"
-        f"`{PREFIX} rank` (or `{PREFIX} rank @user`), `{PREFIX} rlb`: your rank, and the global ranked leaderboard\n"
-        f"`{PREFIX} rematch`: after a game, open a lobby with the same players\n"
-        f"`{PREFIX} end`: end the game (host or moderator)\n"
-        f"`{PREFIX} rules`: show the rules\n"
-        f"`{PREFIX} commands`: show this list\n"
+        f"`{PREFIX}join`: join the lobby\n"
+        f"`{PREFIX}hand`: your cards, sent to your DMs\n"
+        f"`{PREFIX}play red 5`: play a card (`{PREFIX}play blue skip`, `{PREFIX}play red +2`, "
+        f"`{PREFIX}play wild green`)\n"
+        f"`{PREFIX}draw`: draw a card (ends your turn)\n"
+        f"`{PREFIX}leave`: leave the lobby or game\n"
+        f"Down to one card? Just type `pocho` (or `{PREFIX}pocho`) within {POCHO_SECONDS} seconds, or draw 2. "
+        f"The host turns this on or off in the lobby with the button or `{PREFIX}call on` / `{PREFIX}call off`.\n"
+        f"`{PREFIX}stats` (or `{PREFIX}stats @user`), `{PREFIX}leaderboard` (`{PREFIX}lb`), "
+        f"`{PREFIX}history`: wins, top players, recent games\n"
+        f"`{PREFIX}ranked`: open a ranked lobby (fixed rules, {RATING_NAME} and ranks)\n"
+        f"`{PREFIX}queue`: search for a ranked match against players from any server (`{PREFIX}unqueue` cancels)\n"
+        f"`{PREFIX}rank` (or `{PREFIX}rank @user`), `{PREFIX}rlb`: your rank, and the global ranked leaderboard\n"
+        f"`{PREFIX}rematch`: after a game, open a lobby with the same players\n"
+        f"`{PREFIX}end`: end the game (host or moderator)\n"
+        f"`{PREFIX}rules`: show the rules\n"
+        f"`{PREFIX}commands`: show this list\n"
         "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
         "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
-            f"\n\nYou can add emojis: `{PREFIX} addemoji name` with an image attached, "
-            f"and `{PREFIX} emojis` lists them."
+            f"\n\nYou can add emojis: `{PREFIX}addemoji name` with an image attached, "
+            f"and `{PREFIX}emojis` lists them."
         )
     return text
 
 
 OWNER_HELP = (
     "**Owner commands**\n"
-    f"`{PREFIX} ban @user 60m`: temporary ban (s, m, h, d; like `30s`, `2h`, `3d`)\n"
-    f"`{PREFIX} unban @user`: lift a temporary ban\n"
-    f"`{PREFIX} blacklist @user`: permanent ban\n"
-    f"`{PREFIX} remove @user f blacklist`: take someone off the blacklist\n"
-    f"`{PREFIX} bans`: list bans and the blacklist\n"
-    f"`{PREFIX} games`: list running games and lobbies\n"
-    f"`{PREFIX} end 123456789`: end the game in any channel (or just `{PREFIX} end` here)\n"
-    f"`{PREFIX} skip`: make a stuck player draw and pass (this channel)\n"
-    f"`{PREFIX} kick @user`: remove a player from this channel's game\n"
-    f"`{PREFIX} addemoji name`: attach an image (or paste a custom emoji) to add it to the bot\n"
-    f"`{PREFIX} emojis`: list the bot's emojis, `{PREFIX} delemoji name` removes one\n"
-    f"`{PREFIX} give @user emojis`: let them add emojis (`{PREFIX} take @user emojis` removes it)\n"
-    f"`{PREFIX} make @user tester`: give them the TESTER badge (`{PREFIX} unmake @user tester` removes it)\n"
-    f"`{PREFIX} as @user play red 5`: run any normal command as that player (their hand is sent to you)\n"
-    f"`{PREFIX} addwin @user 3`, `{PREFIX} addloss @user 2`: add wins or losses (negative numbers remove them)\n"
-    f"`{PREFIX} resetstats @user`: wipe their stats in this server\n"
-    f"`{PREFIX} debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
-    f"`{PREFIX} addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
-    f"`{PREFIX} setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
-    f"`{PREFIX} backup`: back up the bans, roles, game history and ranked ratings to GitHub right now\n"
-    f"`{PREFIX} commands`: the normal commands (for everyone)\n"
-    f"`{PREFIX} oc` (same as `{PREFIX} owner commands`): DM you this list\n"
-    f"`{PREFIX} oc v`: show this list in the server for everyone to see\n"
-    f"`{PREFIX} oc dm @user`: DM this list to someone else\n"
+    f"`{PREFIX}ban @user 60m`: temporary ban (s, m, h, d; like `30s`, `2h`, `3d`)\n"
+    f"`{PREFIX}unban @user`: lift a temporary ban\n"
+    f"`{PREFIX}blacklist @user`: permanent ban\n"
+    f"`{PREFIX}remove @user f blacklist`: take someone off the blacklist\n"
+    f"`{PREFIX}bans`: list bans and the blacklist\n"
+    f"`{PREFIX}games`: list running games and lobbies\n"
+    f"`{PREFIX}end 123456789`: end the game in any channel (or just `{PREFIX}end` here)\n"
+    f"`{PREFIX}skip`: make a stuck player draw and pass (this channel)\n"
+    f"`{PREFIX}kick @user`: remove a player from this channel's game\n"
+    f"`{PREFIX}addemoji name`: attach an image (or paste a custom emoji) to add it to the bot\n"
+    f"`{PREFIX}emojis`: list the bot's emojis, `{PREFIX}delemoji name` removes one\n"
+    f"`{PREFIX}give @user emojis`: let them add emojis (`{PREFIX}take @user emojis` removes it)\n"
+    f"`{PREFIX}make @user tester`: give them the TESTER badge (`{PREFIX}unmake @user tester` removes it)\n"
+    f"`{PREFIX}as @user play red 5`: run any normal command as that player (their hand is sent to you)\n"
+    f"`{PREFIX}addwin @user 3`, `{PREFIX}addloss @user 2`: add wins or losses (negative numbers remove them)\n"
+    f"`{PREFIX}resetstats @user`: wipe their stats in this server\n"
+    f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
+    f"`{PREFIX}addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
+    f"`{PREFIX}setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
+    f"`{PREFIX}backup`: back up the bans, roles, game history and ranked ratings to GitHub right now\n"
+    f"`{PREFIX}commands`: the normal commands (for everyone)\n"
+    f"`{PREFIX}oc` (same as `{PREFIX}owner commands`): DM you this list\n"
+    f"`{PREFIX}oc v`: show this list in the server for everyone to see\n"
+    f"`{PREFIX}oc dm @user`: DM this list to someone else\n"
     "You can use a mention or a plain user ID everywhere."
 )
 
@@ -2176,7 +2222,7 @@ async def handle_emoji(message, command, tokens, say) -> None:
 
         if command == "delemoji":
             if not tokens:
-                return await say(f"❌ Say which one: `{PREFIX} delemoji name`.")
+                return await say(f"❌ Say which one: `{PREFIX}delemoji name`.")
             for e in await client.fetch_application_emojis():
                 if e.name.lower() == tokens[0].lower().strip(":"):
                     await e.delete()
@@ -2199,8 +2245,8 @@ async def handle_emoji(message, command, tokens, say) -> None:
             data = await att.read()
         else:
             return await say(
-                f"❌ Attach an image and name it: `{PREFIX} addemoji wild`. "
-                f"Or paste a custom emoji: `{PREFIX} addemoji <:wild:123456789012345678>`."
+                f"❌ Attach an image and name it: `{PREFIX}addemoji wild`. "
+                f"Or paste a custom emoji: `{PREFIX}addemoji <:wild:123456789012345678>`."
             )
         if not EMOJI_NAME.fullmatch(name):
             return await say("❌ Names can only use letters, numbers and underscores (2-32 characters).")
@@ -2244,11 +2290,11 @@ async def send_owner_help(message, args, say) -> None:
         if len(args) > 1:
             target = parse_user(args[1])
             if target is None:
-                return await say(f"❌ Say who: `{PREFIX} oc dm @user`, or `{PREFIX} oc dm` for yourself.")
+                return await say(f"❌ Say who: `{PREFIX}oc dm @user`, or `{PREFIX}oc dm` for yourself.")
     elif mode == "me":
         target = OWNER_ID
     else:
-        return await say(f"❌ Use `{PREFIX} oc` (DM you), `{PREFIX} oc v` (show here) or `{PREFIX} oc dm @user`.")
+        return await say(f"❌ Use `{PREFIX}oc` (DM you), `{PREFIX}oc v` (show here) or `{PREFIX}oc dm @user`.")
     try:
         if target == message.author.id:
             user = message.author
@@ -2261,7 +2307,7 @@ async def send_owner_help(message, args, say) -> None:
     except discord.HTTPException:
         return await say(
             "❌ I couldn't DM that person. They need DMs from server members turned on, "
-            f"or use `{PREFIX} oc v` to show it here."
+            f"or use `{PREFIX}oc v` to show it here."
         )
     await say("📬 Sent to your DMs." if target == message.author.id else f"📬 Sent to <@{target}>'s DMs.")
 
@@ -2307,7 +2353,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
     if command == "oc" or command == "owner":
         args = tokens[1:] if (command == "owner" and tokens[:1] == ["commands"]) else tokens
         if command == "owner" and tokens[:1] != ["commands"] and tokens:
-            return await say(f"❌ Did you mean `{PREFIX} owner commands`?")
+            return await say(f"❌ Did you mean `{PREFIX}owner commands`?")
         return await send_owner_help(message, args, say)
 
     if command == "bans":
@@ -2328,21 +2374,21 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
     if command == "as":
         target = parse_user(tokens[0]) if tokens else None
         if target is None or len(tokens) < 2:
-            return await say(f"❌ Use `{PREFIX} as @user play red 5` (any normal command).")
+            return await say(f"❌ Use `{PREFIX}as @user play red 5` (any normal command).")
         inner = " ".join(tokens[1:])
-        match = PREFIX_RE.match(f"{PREFIX} {inner}")
-        word = match.group(1).lower() if match else ""
+        parsed = match_command(f"{PREFIX}{inner}", getattr(message.guild, "id", None))
+        word = parsed[0] if parsed else ""
         if word in OWNER_COMMANDS or word in EMOJI_COMMANDS:
             return await say("❌ Run owner commands as yourself, not through another player.")
-        proxy = ProxyMessage(message, target, f"{PREFIX} {inner}")
+        proxy = ProxyMessage(message, target, f"{PREFIX}{inner}")
         if not await handle_prefix(proxy):
-            await say(f"❌ `{inner}` isn't a command. Try `{PREFIX} commands`.")
+            await say(f"❌ `{inner}` isn't a command. Try `{PREFIX}commands`.")
         return
 
     if command in ("addwin", "addloss", "resetstats"):
         target = parse_user(tokens[0]) if tokens else None
         if target is None:
-            return await say(f"❌ Say who: `{PREFIX} {command} @user" + ("" if command == "resetstats" else " 3") + "`.")
+            return await say(f"❌ Say who: `{PREFIX}{command} @user" + ("" if command == "resetstats" else " 3") + "`.")
         gid = getattr(message.guild, "id", 0)
         if command == "resetstats":
             history.reset(gid, target)
@@ -2375,7 +2421,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         except ValueError:
             amount = None
         if target is None or not amount:
-            return await say(f"❌ Use `{PREFIX} addelo @user 500` (a negative number removes {RATING_NAME}).")
+            return await say(f"❌ Use `{PREFIX}addelo @user 500` (a negative number removes {RATING_NAME}).")
         old = ratings.elo(target)
         new = ratings.add_elo(target, amount)
         return await say(
@@ -2385,7 +2431,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
     if command == "setelo":
         target = parse_user(tokens[0]) if tokens else None
         if target is None or len(tokens) < 2 or not tokens[1].isdigit():
-            return await say(f"❌ Use `{PREFIX} setelo @user 1500`.")
+            return await say(f"❌ Use `{PREFIX}setelo @user 1500`.")
         ratings.set_elo(target, int(tokens[1]))
         return await say(f"✅ <@{target}> is now {ratings.rank_name(target)}, {ratings.elo(target)} {RATING_NAME}.")
 
@@ -2411,7 +2457,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
     if command in ("ban", "unban", "blacklist", "kick", "remove", "give", "take", "make", "unmake"):
         target = parse_user(tokens[0]) if tokens else None
         if target is None:
-            return await say(f"❌ Say who: a mention or a user ID. `{PREFIX} owner` lists the commands.")
+            return await say(f"❌ Say who: a mention or a user ID. `{PREFIX}owner` lists the commands.")
         if target == OWNER_ID and command in ("ban", "blacklist", "kick"):
             return await say("❌ That's you.")
 
@@ -2420,7 +2466,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             valid = {"give": "emoji", "take": "emoji", "make": "tester", "unmake": "tester"}[command]
             if role != valid:
                 example = {"give": "emojis", "take": "emojis", "make": "tester", "unmake": "tester"}[command]
-                return await say(f"❌ Use `{PREFIX} {command} @user {example}`.")
+                return await say(f"❌ Use `{PREFIX}{command} @user {example}`.")
             name = "emojis" if valid == "emoji" else "tester"
             if command in ("give", "make"):
                 new = roles.add(name, target)
@@ -2438,7 +2484,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             # p remove <user> f blacklist   (also "from", and "ban" for temporary bans)
             words = [w.lower() for w in tokens[1:]]
             if len(words) != 2 or words[0] not in ("f", "from") or words[1] not in ("blacklist", "ban"):
-                return await say(f"❌ Use `{PREFIX} remove @user f blacklist`.")
+                return await say(f"❌ Use `{PREFIX}remove @user f blacklist`.")
             if words[1] == "blacklist":
                 ok = blocklist.unblacklist(target)
                 return await say(
@@ -2466,19 +2512,46 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         try:
             seconds = parse_duration("".join(tokens[1:]))
         except ValueError as err:
-            return await say(f"❌ {err} Example: `{PREFIX} ban @user 60m`")
+            return await say(f"❌ {err} Example: `{PREFIX}ban @user 60m`")
         blocklist.ban(target, seconds)
         removed = await remove_everywhere(target)
         note = f" (also removed from {removed} game{'s' if removed != 1 else ''})" if removed else ""
         await say(f"{emo('pocho_ban', '⏳')} <@{target}> is banned for {format_duration(seconds)}{note}.")
 
 
+def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
+    """`P prefix` shows it, `P prefix !` changes it (Manage Server needed), `P prefix reset` undoes it."""
+    current = prefixes.get(guild_id)
+    mention = bot_client.user.mention if bot_client is not None and getattr(bot_client, "user", None) else "@Pocho"
+    word = arg.strip()
+    if not word:
+        return (
+            f"The prefix in this server is `{current}`, like `{spaced(current)}draw`. "
+            f"Someone with Manage Server can change it with `{PREFIX}prefix <new>` "
+            f"(or `{PREFIX}prefix reset`). {mention} works as a prefix too, even if you forget this one."
+        )
+    if not can_manage:
+        return "❌ You need the Manage Server permission to change the prefix."
+    if word.lower() == "reset":
+        prefixes.reset(guild_id)
+        _current_prefix.set(prefixes.get(guild_id))
+        return f"✅ The prefix is back to `{DEFAULT_PREFIX}`. Try `{PREFIX}rules`."
+    error, new = check_prefix(word)
+    if error:
+        return f"❌ {error}"
+    prefixes.set(guild_id, new)
+    _current_prefix.set(prefixes.get(guild_id))
+    return f"✅ The prefix is now `{new}`. Try `{PREFIX}rules`. (`{PREFIX}prefix reset` goes back to `{DEFAULT_PREFIX}`.)"
+
+
 async def handle_prefix(message: discord.Message) -> bool:
     """Run a prefix command if the message is one. Returns True if it was handled."""
-    match = PREFIX_RE.match(message.content.strip())
-    if not match:
+    gid = getattr(message.guild, "id", None)
+    use_prefix_of(gid)
+    parsed = match_command(message, gid)
+    if parsed is None:
         return False
-    command, rest = match.group(1).lower(), match.group(2).strip()
+    command, rest = parsed
     uid = message.author.id
     if command in EMOJI_COMMANDS and uid != OWNER_ID and not roles.has("emojis", uid):
         await reply_temp(message, "❌ You don't have permission to add emojis.")
@@ -2531,16 +2604,16 @@ async def handle_prefix(message: discord.Message) -> bool:
         elif what == "lobby":
             await reply_temp(
                 message,
-                f"Lobby opened! Others type `{PREFIX} join`. When 2 to {MAX_PLAYERS} are in, "
-                f"the host types `{PREFIX} start` again.",
+                f"Lobby opened! Others type `{PREFIX}join`. When 2 to {MAX_PLAYERS} are in, "
+                f"the host types `{PREFIX}start` again.",
             )
     elif command == "ranked":
         error = await open_ranked(message.channel, uid)
         await reply_temp(
             message,
             error or (
-                f"Ranked lobby opened! Others type `{PREFIX} join`. When 2 to {RANKED_MAX_PLAYERS} "
-                f"are in, the host types `{PREFIX} start` again."
+                f"Ranked lobby opened! Others type `{PREFIX}join`. When 2 to {RANKED_MAX_PLAYERS} "
+                f"are in, the host types `{PREFIX}start` again."
             ),
         )
     elif command == "queue":
@@ -2552,6 +2625,12 @@ async def handle_prefix(message: discord.Message) -> bool:
         await reply_temp(message, rank_text(target) if target else "❌ Say who: a mention or a user ID, or leave it empty for yourself.")
     elif command == "rlb":
         await reply_temp(message, ranked_leaderboard_text())
+    elif command == "prefix":
+        can = (
+            uid == OWNER_ID or getattr(message, "owner_proxy", False) is True
+            or getattr(getattr(message.author, "guild_permissions", None), "manage_guild", False) is True
+        )
+        await reply_temp(message, change_prefix(getattr(message.guild, "id", 0), can, rest))
     elif command == "pocho":
         if not await call_pocho(cid, uid):
             await reply_temp(message, "You don't need to call Pocho right now.")
@@ -2571,7 +2650,7 @@ async def handle_prefix(message: discord.Message) -> bool:
         if s is None:
             await reply_temp(message, "There's no Pocho lobby or game there." if target != cid else "There's no Pocho lobby or game here.")
         elif s.cross and uid != OWNER_ID and not (getattr(message, "owner_proxy", False) is True):
-            await reply_temp(message, f"A cross-server match can't be ended from one server. Leave it with `{PREFIX} leave`.")
+            await reply_temp(message, f"A cross-server match can't be ended from one server. Leave it with `{PREFIX}leave`.")
         elif (
             uid not in (s.host, OWNER_ID)
             and not (getattr(message, "owner_proxy", False) is True)
