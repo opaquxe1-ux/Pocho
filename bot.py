@@ -21,8 +21,9 @@ import io
 import os
 import random
 import re
+import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from typing import Optional
 
 import discord
@@ -272,6 +273,7 @@ class PochoTree(app_commands.CommandTree):
     async def on_error(self, interaction, error) -> None:
         if isinstance(error, app_commands.CheckFailure):
             return
+        note_error("slash command", getattr(error, "original", error))
         await super().on_error(interaction, error)
 
 
@@ -340,6 +342,14 @@ last_call_rule: dict[int, bool] = {}  # channel -> last game's call setting, kep
 last_ranked: dict[int, bool] = {}  # channel -> was the last game ranked
 last_games: dict[int, list[int]] = {}  # channel -> players of the last finished game
 bot_client: Optional[discord.Client] = None
+BOOT_TIME = time.time()
+recent_errors: deque = deque(maxlen=5)  # (time, where, error type): never the error text
+
+
+def note_error(where: str, err: Optional[BaseException]) -> None:
+    """Remember that something failed, for the owner's debug command. Only the kind of error is
+    kept, since error messages could contain private details."""
+    recent_errors.append((time.time(), where, type(err).__name__ if err else "Error"))
 queue = Queue()  # the cross-server ranked queue
 MENTION = re.compile(r"<@!?(\d+)>")
 
@@ -1247,6 +1257,10 @@ class PochoBot(discord.Client):
             status=discord.Status.online, activity=discord.Game(name=STATUS_TEXT)
         )
 
+    async def on_error(self, event_method: str, *args, **kwargs):
+        note_error(event_method, sys.exc_info()[1])
+        await super().on_error(event_method, *args, **kwargs)
+
     async def on_message(self, message: discord.Message):
         if message.author.bot or message.guild is None or not message.content:
             return
@@ -1269,8 +1283,10 @@ async def backup_loop() -> None:
             if names:
                 print("Backed up:", ", ".join(names))
         except BackupError as err:
+            note_error("backup", err)
             print("Backup failed:", err)
         except Exception as err:
+            note_error("backup", err)
             print("Backup failed:", type(err).__name__)
         await asyncio.sleep(max(BACKUP_MINUTES, 1) * 60)
 
@@ -1750,6 +1766,7 @@ async def matchmaker_loop() -> None:
         try:
             await matchmaker_tick()
         except Exception as err:  # keep matching no matter what
+            note_error("matchmaking", err)
             print("Matchmaking error:", type(err).__name__)
 
 
@@ -1989,7 +2006,7 @@ PREFIX_COMMANDS = {
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup",
-    "addwin", "addloss", "resetstats", "as", "setelo", "addelo",
+    "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -2129,6 +2146,7 @@ OWNER_HELP = (
     f"`{PREFIX} as @user play red 5`: run any normal command as that player (their hand is sent to you)\n"
     f"`{PREFIX} addwin @user 3`, `{PREFIX} addloss @user 2`: add wins or losses (negative numbers remove them)\n"
     f"`{PREFIX} resetstats @user`: wipe their stats in this server\n"
+    f"`{PREFIX} debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
     f"`{PREFIX} addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
     f"`{PREFIX} setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
     f"`{PREFIX} backup`: back up the bans, roles, game history and ranked ratings to GitHub right now\n"
@@ -2248,6 +2266,38 @@ async def send_owner_help(message, args, say) -> None:
     await say("📬 Sent to your DMs." if target == message.author.id else f"📬 Sent to <@{target}>'s DMs.")
 
 
+def debug_text() -> str:
+    client = bot_client
+    unique = list({id(x): x for x in sessions.values()}.values())
+    lobbies = sum(1 for x in unique if x.game is None)
+    cross = sum(1 for x in unique if x.cross)
+    ranked_n = sum(1 for x in unique if x.ranked and not x.cross)
+    ping = f"{round(client.latency * 1000)} ms" if client and client.latency == client.latency else "n/a"
+    up = format_duration(int(time.time() - BOOT_TIME))
+    lines = [
+        "**Debug** (owner only)",
+        f"Ping: {ping}   Uptime: {up}",
+        f"Servers: {len(client.guilds) if client else 'n/a'}",
+        f"Games: {len(unique) - lobbies} running, {lobbies} lobbies "
+        f"({ranked_n} ranked, {cross} cross-server)",
+        f"Ranked queue: {len(queue)} searching",
+        f"Typed commands (Message Content Intent): {'on' if prefix_enabled else 'OFF, slash only'}",
+        f"Backups: {'on' if backup.enabled else 'off'}",
+        f"Banned or blacklisted: {len(blocklist.blacklisted) + len(blocklist.active_bans())}   "
+        f"Ranked players: {len(ratings.data)}",
+        f"Turn timer: {TURN_SECONDS or 'off'}s   Pocho call: {POCHO_SECONDS}s   Python "
+        f"{sys.version.split()[0]}   discord.py {discord.__version__}",
+    ]
+    if recent_errors:
+        lines.append("Recent errors (newest last):")
+        lines += [
+            f"• <t:{int(t)}:R> {where}: {kind}" for t, where, kind in recent_errors
+        ]
+    else:
+        lines.append("Recent errors: none")
+    return "\n".join(lines)
+
+
 async def handle_owner(message: discord.Message, command: str, rest: str) -> None:
     cid = message.channel.id
     tokens = rest.split()
@@ -2314,6 +2364,9 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             f"✅ {verb} {abs(amount)} {one if abs(amount) == 1 else many} "
             f"{'to' if amount > 0 else 'from'} <@{target}>. Now: {st['wins']} wins in {st['games']} games."
         )
+
+    if command == "debug":
+        return await say(debug_text())
 
     if command == "addelo":
         target = parse_user(tokens[0]) if tokens else None
