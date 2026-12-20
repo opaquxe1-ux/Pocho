@@ -17,7 +17,7 @@ ENTRIES = [
         "sections": [
             ("🎒 Inventory", [
                 "`P inv` shows your cosmetics for each game. `P equip chess galaxy` wears one and `P unequip chess` goes back to the normal board.",
-                "The owner can share a cosmetic: `P share galaxy @user` gives access (they can wear it), `P coown galaxy @user` makes a co-owner who can also share it. `P unshare` and `P uncoown` take it back. `P owned [@user]` shows what someone owns.",
+                "The owner can share a cosmetic: `P share galaxy @user` gives access (they can wear it), `P coown galaxy @user` makes a co-owner who can also share it. `P unshare` and `P uncoown` take it back. `P owned` shows what you own, with (co) next to the ones you co-own.",
             ]),
             ("♟️ Galaxy board", [
                 "An animated starry board with glowing pieces; your last move glides into place. On your turn the board shows your own skin, and against the bot it matches yours.",
