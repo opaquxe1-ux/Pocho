@@ -2884,7 +2884,7 @@ async def chess_start_bot(channel, uid: int, level: str, interaction=None) -> Op
     return None
 
 
-CHESS_THINKING_EMOJI = "🤔"   # added to a typed move while the bot thinks
+CHESS_THINKING_EMOJI = "♟️"   # added to a typed move while the bot thinks
 
 
 async def chess_bare(message: discord.Message) -> bool:
