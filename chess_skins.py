@@ -28,9 +28,12 @@ THEMES = {
     "galaxy": dict(noise=((18, 10, 50), (92, 50, 150)), lift=(52, 40, 86), glow=((255, 190, 70), (150, 120, 255)),
                    white=((255, 244, 214), (70, 40, 10)), black=((30, 20, 60), (190, 170, 255)),
                    hl=(255, 205, 80), hl_edge=(255, 225, 120), label=(190, 180, 230), fx="stars"),
-    "tester": dict(noise=((4, 22, 24), (16, 96, 84)), lift=(18, 52, 46), glow=((90, 255, 160), (60, 220, 255)),
+    "binary": dict(noise=((4, 22, 24), (16, 96, 84)), lift=(18, 52, 46), glow=((90, 255, 160), (60, 220, 255)),
                    white=((236, 255, 240), (8, 70, 40)), black=((6, 28, 34), (110, 245, 235)),
                    hl=(70, 255, 150), hl_edge=(150, 255, 190), label=(120, 240, 190), fx="rain"),
+    "tester": dict(noise=((6, 30, 44), (20, 128, 150)), lift=(26, 70, 86), glow=((120, 245, 255), (255, 130, 215)),
+                   white=((240, 255, 255), (6, 70, 96)), black=((40, 12, 52), (255, 170, 235)),
+                   hl=(255, 190, 70), hl_edge=(255, 220, 130), label=(150, 235, 245), fx="bubbles"),
 }
 
 _cache: "collections.OrderedDict" = collections.OrderedDict()
@@ -136,6 +139,9 @@ def _skin_gif(skin: str, game, flipped: bool, fill) -> bytes:
     rain = [(8 + c * 16.5 + rain_rng.uniform(-3, 3), rain_rng.random(), rain_rng.choice((1, 1, 2)),
              [rain_rng.choice("01") for _ in range(5)]) for c in range(BOARD // 16)]
     bit_font = cr._font(13, True)
+    bub_rng = random.Random(9)
+    bubbles = [(bub_rng.uniform(8, BOARD - 8), bub_rng.random(), bub_rng.choice((1, 1, 2)), bub_rng.uniform(5, 13),
+                bub_rng.uniform(0, 6.28)) for _ in range(22)]
     king = board.king(board.turn) if board.is_check() else None
     frames = []
     n = FRAMES
@@ -155,6 +161,15 @@ def _skin_gif(skin: str, game, flipped: bool, fill) -> bytes:
                 if a > 0.85:
                     od.line((x - 4, y, x + 4, y), fill=(220, 230, 255, 150))
                     od.line((x, y - 4, x, y + 4), fill=(220, 230, 255, 150))
+        elif theme["fx"] == "bubbles":   # bubbles drifting up through the liquid
+            for bx, off, sp, size, wob in bubbles:
+                k = (t * sp + off) % 1.0
+                y = TOP + BOARD + size - k * (BOARD + 2 * size)
+                x = LEFT + bx + 7 * math.sin(k * 11 + wob)
+                a = int(200 * min(1, k * 6, (1 - k) * 4))
+                od.ellipse((x - size, y - size, x + size, y + size), outline=(235, 255, 255, a), width=2,
+                           fill=(160, 240, 255, a // 5))
+                od.ellipse((x - size * .5, y - size * .6, x - size * .15, y - size * .25), fill=(255, 255, 255, a))
         else:   # "rain": columns of 0s and 1s falling, like a terminal
             for col, off, sp, bits in rain:
                 for row in range(5):

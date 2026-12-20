@@ -28,9 +28,11 @@ ITEMS = {
                 "desc": "The normal brown board."},
     "galaxy": {"game": "chess", "name": "Galaxy", "default": False, "animated": True,
                "desc": "Animated starry nebula board with glowing pieces; your moves glide."},
+    "binary": {"game": "chess", "name": "Binary", "default": False, "animated": True,
+               "desc": "Animated terminal board: falling 0s and 1s and green glowing pieces."},
     # `badge`: everyone holding that role badge (P make @user tester) can use it, no sharing needed
     "tester": {"game": "chess", "name": "Tester", "default": False, "animated": True, "badge": "tester",
-               "desc": "Animated terminal board: falling 0s and 1s and green glowing pieces. A thank-you to the testers."},
+               "desc": "Animated potion-lab board: rising bubbles and glowing pieces. A thank-you to the testers."},
 }
 
 
