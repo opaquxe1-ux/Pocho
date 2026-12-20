@@ -3372,8 +3372,8 @@ OWNER_HELP = (
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
-    f"`{PREFIX}disable pocho|chess|minesweeper [#channel]`: turn a game off in this channel (or the channel you name)\n"
-    f"`{PREFIX}enable pocho|chess|minesweeper [#channel]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
+    f"`{PREFIX}disable pocho|chess|minesweeper [#channel #channel...]`: turn a game off in this channel (or the channels you name)\n"
+    f"`{PREFIX}enable pocho|chess|minesweeper [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
     f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
     f"`{PREFIX}addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
     f"`{PREFIX}setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
@@ -3691,18 +3691,24 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         game = GAME_ALIASES.get(words[0].lower()) if words else None
         if game is None:
             return await say(f"❌ Say which game: `{PREFIX}{command} pocho`, `chess` or `minesweeper` (add a #channel to pick another channel).")
-        cid = message.channel.id
+        cids = [message.channel.id]
         if len(words) > 1:
-            m = re.fullmatch(r"<#(\d+)>|(\d{15,25})", words[1])
-            if not m:
-                return await say("❌ Name the channel like #general, or leave it out for this channel.")
-            cid = int(m.group(1) or m.group(2))
-            if bot_client is not None and bot_client.get_channel(cid) is None:
-                return await say("❌ I can't see that channel.")
-        flags.set(f"off:{game}:{cid}", command == "disable")
+            cids = []
+            for word in words[1:]:   # one or more channels: `disable chess #a #b`
+                m = re.fullmatch(r"<#(\d+)>|(\d{15,25})", word)
+                if not m:
+                    return await say("❌ Name the channels like #general #games, or leave them out for this channel. Nothing was changed.")
+                cid = int(m.group(1) or m.group(2))
+                if bot_client is not None and bot_client.get_channel(cid) is None:
+                    return await say(f"❌ I can't see {word}. Nothing was changed.")
+                if cid not in cids:
+                    cids.append(cid)
+        for cid in cids:
+            flags.set(f"off:{game}:{cid}", command == "disable")
+        places = ", ".join(f"<#{c}>" for c in cids)
         if command == "disable":
-            return await say(f"🚫 {GAME_LABELS[game]} is now turned off in <#{cid}>. Games already running there can finish.")
-        return await say(f"✅ {GAME_LABELS[game]} is turned back on in <#{cid}>.")
+            return await say(f"🚫 {GAME_LABELS[game]} is now turned off in {places}. Games already running there can finish.")
+        return await say(f"✅ {GAME_LABELS[game]} is turned back on in {places}.")
 
     if command == "debug":
         return await send_info(message, debug_text())
@@ -3901,7 +3907,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "timed" and not (rest and rest.lower().split()[0] == "chess" and len(rest.split()) <= 3):
         return None
-    if command in ("disable", "enable") and not (rest and rest.lower().split()[0] in GAME_ALIASES and len(rest.split()) <= 2):
+    if command in ("disable", "enable") and not (rest and rest.lower().split()[0] in GAME_ALIASES and len(rest.split()) <= 11):
         return None
     if command == "chess" and rest and not (
         (USER_TOKEN.fullmatch(rest.split()[0]) or rest.lower().split()[0] in ("timed", "settings")) and len(rest.split()) <= 5
