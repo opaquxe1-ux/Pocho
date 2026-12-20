@@ -3184,6 +3184,7 @@ OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup",
     "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update",
+    "server", "servers",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -3400,6 +3401,8 @@ OWNER_HELP = (
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
     f"`{PREFIX}disable pocho|chess|minesweeper [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
     f"`{PREFIX}enable pocho|chess|minesweeper [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
+    f"`{PREFIX}servers`: every server the bot is in, with its ID\n"
+    f"`{PREFIX}server [id]`: one server's setup: prefix, turned-off games, games running, and the bot's permissions (this server if no ID)\n"
     f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
     f"`{PREFIX}addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
     f"`{PREFIX}setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
@@ -3525,6 +3528,81 @@ async def send_owner_help(message, args, say) -> None:
     await say("📬 Sent to your DMs." if target == message.author.id else f"📬 Sent to <@{target}>'s DMs.")
 
 
+# What the bot needs in a channel to run games: (permission name, label, required)
+CHANNEL_NEEDS = (
+    ("view_channel", "View Channel", True), ("send_messages", "Send Messages", True),
+    ("embed_links", "Embed Links", True), ("attach_files", "Attach Files (card and board pictures)", True),
+    ("read_message_history", "Read Message History", True), ("manage_messages", "Manage Messages (tidies command messages)", False),
+)
+
+
+def missing_permissions(perms) -> list[str]:
+    out = []
+    for attr, label, required in CHANNEL_NEEDS:
+        if getattr(perms, attr, False) is not True:
+            out.append(label if required else f"{label}, optional")
+    return out
+
+
+def server_servers_text() -> str:
+    guilds = sorted(bot_client.guilds if bot_client else [], key=lambda g: -(getattr(g, "member_count", 0) or 0))
+    if not guilds:
+        return "The bot isn't in any servers yet."
+    lines = [f"**{len(guilds)} server{'s' if len(guilds) != 1 else ''}**"]
+    for g in guilds[:40]:
+        lines.append(f"{g.name}: `{g.id}`, {getattr(g, 'member_count', '?')} members")
+    if len(guilds) > 40:
+        lines.append(f"…and {len(guilds) - 40} more")
+    return "\n".join(lines)
+
+
+def server_info_text(guild) -> str:
+    gid = guild.id
+    lines = [
+        f"**{guild.name}** (`{gid}`)",
+        f"Members: {getattr(guild, 'member_count', '?')}   Server owner: <@{getattr(guild, 'owner_id', 0)}>   Prefix: `{prefixes.get(gid)}`",
+    ]
+    off = [(g, c) for g, c in disabled_list() if channel_guild_id(c) == gid]
+    lines.append("**Turned off**")
+    lines.append("\n".join(f"{GAME_LABELS[g]}: <#{c}>" for g, c in off) if off else "Nothing")
+    running, channels = [], []
+    for s_ in {id(x): x for x in sessions.values()}.values():
+        if getattr(s_, "guild_id", None) == gid or channel_guild_id(s_.channel_id) == gid:
+            running.append(f"Pocho in <#{s_.channel_id}>: " + ("playing" if s_.game is not None else "lobby")
+                           + f", {len(s_.players)} players")
+            channels.append(s_.channel_id)
+    for g_ in chess_unique():
+        if channel_guild_id(g_.channel_id) == gid:
+            running.append(f"Chess in <#{g_.channel_id}>: {who(g_.white)} vs {who(g_.black)}" + (", timed" if g_.timed else ""))
+            channels.append(g_.channel_id)
+    for m_ in mine_games.values():
+        if channel_guild_id(m_.channel_id) == gid:
+            running.append(f"Minesweeper in <#{m_.channel_id}>: <@{m_.uid}>")
+            channels.append(m_.channel_id)
+    lines.append("**Running now**")
+    lines.append("\n".join(running) if running else "No games")
+    # permissions: server-wide, then the channels that have a game or a switch (a "not working" report is usually here)
+    me = getattr(guild, "me", None)
+    lines.append("**Bot permissions**")
+    if me is None:
+        lines.append("Can't tell (the bot's member isn't loaded).")
+    else:
+        server_missing = missing_permissions(getattr(me, "guild_permissions", None))
+        lines.append("Server-wide: " + ("all needed permissions" if not server_missing else "missing " + ", ".join(server_missing)))
+        seen = []
+        for cid in channels + [c for _, c in off]:
+            if cid in seen:
+                continue
+            seen.append(cid)
+        for cid in seen[:10]:
+            ch = guild.get_channel(cid) if hasattr(guild, "get_channel") else None
+            if ch is None:
+                continue
+            miss = missing_permissions(ch.permissions_for(me))
+            lines.append(f"<#{cid}>: " + ("ok" if not miss else "missing " + ", ".join(miss)))
+    return "\n".join(lines)
+
+
 def chess_debug_line() -> str:
     games = chess_unique()
     timed = sum(1 for g in games if g.timed)
@@ -3551,7 +3629,6 @@ def debug_text() -> str:
         chess_debug_line(),
         f"Minesweeper: {len(mine_games)} running   Background loops: "
         + (", ".join(f"{n} {'running' if not t.done() else 'STOPPED'}" for n, t in sorted(loop_tasks.items())) or "none yet"),
-        "Turned off: " + (", ".join(f"{GAME_LABELS[g]} in <#{c}>" for g, c in disabled_list()) or "nothing"),
         f"Typed commands (Message Content Intent): {'on' if prefix_enabled else 'OFF, slash only'}",
         f"Backups: {'on' if backup.enabled else 'off'}",
         f"Banned or blacklisted: {len(blocklist.blacklisted) + len(blocklist.active_bans())}   "
@@ -3762,6 +3839,19 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             f"{'to' if amount > 0 else 'from'} <@{target}>. Now: {st['wins']} wins in {st['games']} games."
         )
 
+    if command == "servers":
+        return await send_info(message, server_servers_text(), "Servers")
+    if command == "server":
+        guild = message.guild
+        if tokens:
+            m = re.fullmatch(r"\d{15,25}", tokens[0])
+            guild = bot_client.get_guild(int(tokens[0])) if (m and bot_client is not None) else None
+            if guild is None:
+                return await say(f"❌ I'm not in a server with that ID. `{PREFIX}servers` lists the ones I'm in.")
+        elif guild is None:
+            return await say(f"❌ Give a server ID: `{PREFIX}server 123456789012345678`.")
+        return await send_info(message, server_info_text(guild), "Server")
+
     if command == "debug":
         return await send_info(message, debug_text())
 
@@ -3917,7 +4007,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "move",
-    "disable", "enable", "timed",
+    "disable", "enable", "timed", "server",
 }
 
 
@@ -3957,6 +4047,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "move" and not (rest and cg.looks_like_move(rest)):
         return None
+    if command == "server" and rest and not re.fullmatch(r"\d{15,25}", rest):
+        return None   # "server is down" is just chat
     if command == "timed" and not (rest and rest.lower().split()[0] == "chess" and len(rest.split()) <= 3):
         return None
     if command in ("disable", "enable") and not (rest and rest.lower().split()[0] in GAME_ALIASES and len(rest.split()) <= 11):
