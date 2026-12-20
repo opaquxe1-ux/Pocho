@@ -15,7 +15,7 @@ Environment variables:
   MINES_FILE     (optional) Minesweeper stats (default mines.json)
   MINES_SETTINGS_FILE (optional) Minesweeper settings per player (default mines_settings.json)
   CHESS_FILE / CHESS_STATS_FILE (optional) chess games in progress / chess stats
-  CHESS_IDLE_HOURS (optional) hours a player may take for a move before forfeiting (default 24)
+  CHESS_IDLE_HOURS (optional) hours a player may take for a move before forfeiting (default 1)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
   RATINGS_FILE   (optional) where ranked Elo is saved (default ratings.json)
@@ -87,7 +87,7 @@ MINES_PATH = os.environ.get("MINES_FILE", "mines.json")
 MINES_SETTINGS_PATH = os.environ.get("MINES_SETTINGS_FILE", "mines_settings.json")
 CHESS_PATH = os.environ.get("CHESS_FILE", "chess_games.json")
 CHESS_STATS_PATH = os.environ.get("CHESS_STATS_FILE", "chess_stats.json")
-CHESS_IDLE_SECONDS = float(os.environ.get("CHESS_IDLE_HOURS", "24")) * 3600
+CHESS_IDLE_SECONDS = float(os.environ.get("CHESS_IDLE_HOURS", "1")) * 3600
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 updater = Updater(
     os.environ.get("UPDATE_REPO", "opaquxe1-ux/Pocho"), os.environ.get("UPDATE_TOKEN"),
