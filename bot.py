@@ -47,6 +47,7 @@ import chessgame as cg
 import chess_render as cr
 import chess_ai as ca
 import whatsnew
+import minescomp as mc
 from mines_render import board_png
 from history import GameHistory
 from persist import ActiveStore
@@ -1707,48 +1708,87 @@ def history_text(guild_id: int) -> str:
 MINE_IDLE_SECONDS = 30 * 60
 
 
+class MineMatch:
+    """A race: two players, each on their own board; the first to clear theirs wins."""
+
+    def __init__(self, a: int, b: int, level: str, channel_id: int):
+        self.players = (a, b)
+        self.level = level
+        self.channel_id = channel_id
+        self.winner: Optional[int] = None
+
+    def other(self, uid: int) -> int:
+        return self.players[1] if uid == self.players[0] else self.players[0]
+
+
 class MineGame:
-    def __init__(self, uid: int, channel_id: int, board: "ms.Board"):
+    def __init__(self, uid: int, channel_id: int, board: "ms.Board", match: Optional[MineMatch] = None):
         self.uid = uid
         self.channel_id = channel_id
         self.board = board
+        self.match = match
         self.msg_id: Optional[int] = None
         self.msg_channel: Optional[int] = None
         self.last = time.time()
+        self.fill: dict = {}          # a race winner's emoji on blank tiles: (row, col) -> emoji
+        self.final: Optional[str] = None
+        self.final_note = ""
 
 
 mine_games: dict[int, MineGame] = {}
 
 
+def drop_mine_game(game: MineGame) -> None:
+    """Remove a game; a race ends for both players (nobody is left racing a ghost)."""
+    for uid in (game.match.players if game.match else (game.uid,)):
+        mine_games.pop(uid, None)
+
+
 def mine_game_of(uid: int) -> Optional[MineGame]:
     game = mine_games.get(uid)
     if game and time.time() - game.last > MINE_IDLE_SECONDS:
-        mine_games.pop(uid, None)
+        drop_mine_game(game)
         return None
     return game
 
 
 def sweep_mines() -> None:
     now = time.time()
-    for uid in [u for u, g in mine_games.items() if now - g.last > MINE_IDLE_SECONDS]:
-        mine_games.pop(uid, None)
+    for g in [g for g in mine_games.values() if now - g.last > MINE_IDLE_SECONDS]:
+        drop_mine_game(g)
 
 
 def mines_view(game: MineGame, note: str = "", final: Optional[str] = None) -> tuple[discord.Embed, discord.File]:
     """The board picture and its caption. `final` is 'won', 'lost' or 'quit' for a finished game."""
     b = game.board
-    colors = {"won": discord.Color.green(), "lost": discord.Color.red(), "quit": discord.Color.dark_grey()}
-    title = {"won": "🎉 You cleared the board!", "lost": "💥 Boom! You hit a mine.", "quit": "Game over."}.get(
-        final, f"💣 Minesweeper ({b.level})"
+    colors = {"won": discord.Color.green(), "lost": discord.Color.red(), "quit": discord.Color.dark_grey(),
+              "raced": discord.Color.red(), "raced_win": discord.Color.green()}
+    title = {"won": "🎉 You cleared the board!", "lost": "💥 Boom! You hit a mine.", "quit": "Game over.",
+             "raced": "🏁 Too slow! Your opponent finished first.", "raced_win": "🏆 You win the race!"}.get(
+        final, f"⚔️ Minesweeper race ({b.level})" if game.match else f"💣 Minesweeper ({b.level})"
     )
     e = discord.Embed(title=title, description=note or None, color=colors.get(final, discord.Color.blurple()))
+    if game.match and final is None:
+        rival = game.match.other(game.uid)
+        rg = mine_games.get(rival)
+        e.add_field(name="Your opponent", value=f"<@{rival}>: {race_progress(rg)}% cleared" if rg else f"<@{rival}>", inline=True)
     e.add_field(name="Mines left", value=str(b.flags_left), inline=True)
     e.add_field(name="Time", value=ms.format_time(b.seconds()), inline=True)
     e.add_field(name="Level", value=f"{b.level.title()} ({b.cols}×{b.rows}, {b.mine_count} mines)", inline=True)
     if final is None:
         e.set_footer(text=f"Type a tile like b4 to open it, or f b4 to flag it. {PREFIX}ms quit to stop.")
     e.set_image(url="attachment://minesweeper.png")
-    return e, _file(board_png(b), "minesweeper.png")
+    pics = {cell: mc.tile_image(emoji, 34) for cell, emoji in game.fill.items()} if game.fill else None
+    return e, _file(board_png(b, pics), "minesweeper.png")
+
+
+def race_progress(game: Optional[MineGame]) -> int:
+    """How much of the safe part of a board is open, in percent."""
+    if game is None or game.board.mines is None:
+        return 0
+    b = game.board
+    safe = b.rows * b.cols - b.mine_count
+    return min(100, int(100 * len(b.revealed) / safe)) if safe else 100
 
 
 def mines_start(uid: int, channel_id: int, level_text: str = "") -> tuple[Optional[str], Optional[MineGame], str]:
@@ -1759,6 +1799,8 @@ def mines_start(uid: int, channel_id: int, level_text: str = "") -> tuple[Option
     if game is not None:
         if game.channel_id != channel_id:
             return f"Your Minesweeper game is in <#{game.channel_id}>. Play it there, or `{PREFIX}mines quit` first.", None, ""
+        if game.match is not None and level:
+            return f"You're in a race right now. Finish it or `{PREFIX}mines quit` (that counts as giving up).", None, ""
         if level and level != game.board.level:
             return (f"You're already in a {game.board.level} game. Finish it or `{PREFIX}mines quit` first.", None, "")
         return None, game, "Here's your board again."
@@ -1804,6 +1846,8 @@ def mines_move(uid: int, action: str, text: str) -> tuple[Optional[str], Optiona
         return (extra or "ℹ️ Nothing changed."), None, "", None
     if b.status == "playing":
         return None, game, extra, None
+    if game.match is not None:   # a race: race_finish decides who won and posts both boards
+        return None, game, extra, b.status
     mine_games.pop(uid, None)
     seconds = b.seconds()
     won = b.status == "won"
@@ -1814,21 +1858,206 @@ def mines_move(uid: int, action: str, text: str) -> tuple[Optional[str], Optiona
     return None, game, (note + ("\n" + extra if extra else "")), b.status
 
 
-async def post_mines(channel, game: MineGame, note: str = "", final: Optional[str] = None, interaction=None) -> None:
+async def post_mines(channel, game: MineGame, note: str = "", final: Optional[str] = None, interaction=None,
+                     view=None, content: Optional[str] = None) -> None:
     """Show the board at the bottom of the channel and remove the previous picture."""
     embed, file = mines_view(game, note, final)
     old_channel, old_id = game.msg_channel, game.msg_id
+    kwargs: dict = dict(embed=embed, file=file)
+    if view is not None:
+        kwargs["view"] = view
+    if content:
+        kwargs["content"] = content
+        kwargs["allowed_mentions"] = discord.AllowedMentions(users=[discord.Object(game.uid)])
     if interaction is not None:
-        await interaction.response.send_message(embed=embed, file=file)
+        await interaction.response.send_message(**kwargs)
         sent = await interaction.original_response()
     else:
-        sent = await channel.send(embed=embed, file=file)
+        sent = await channel.send(**kwargs)
     game.msg_id, game.msg_channel = sent.id, getattr(sent.channel, "id", game.channel_id)
     if old_id and bot_client is not None:
         try:
             await bot_client.get_partial_messageable(old_channel).get_partial_message(old_id).delete()
         except (discord.HTTPException, AttributeError):
             pass
+
+
+def race_new(a: int, b: int, level: str, channel_id: int) -> tuple[Optional[str], Optional[MineMatch]]:
+    sweep_mines()
+    if a == b:
+        return "❌ You can't race yourself.", None
+    for uid in (a, b):
+        if mine_game_of(uid) is not None:
+            return (f"❌ {'You are' if uid == a else f'<@{uid}> is'} already in a Minesweeper game."), None
+    blocked = channel_block(channel_id, "mines")
+    if blocked:
+        return blocked, None
+    match = MineMatch(a, b, level, channel_id)
+    for uid in (a, b):
+        mine_games[uid] = MineGame(uid, channel_id, ms.Board(level), match)   # each player's own random board
+    return None, match
+
+
+async def race_start(channel, match: MineMatch, interaction=None) -> None:
+    b = ms.LEVELS[match.level]
+    for uid in match.players:
+        game = mine_games[uid]
+        await post_mines(
+            channel, game,
+            f"Race on **{match.level}** ({b[1]}×{b[0]}, {b[2]} mines): your own board, first to clear it wins. "
+            f"Hit a mine and you lose. Tiles are named like **b4**; your first tile is always safe. Go!",
+            None, None, content=f"<@{uid}>",
+        )
+
+
+def race_challenge_text(challenger: int, target: Optional[int], level: str) -> str:
+    rows, cols, mines = ms.LEVELS[level]
+    who_ = f"challenges <@{target}> to" if target is not None else "wants"
+    tail = "" if target is not None else " Anyone can accept!"
+    return (f"💣 <@{challenger}> {who_} a Minesweeper race on **{level}** ({cols}×{rows}, {mines} mines). "
+            f"Each of you gets your own board; the first to clear theirs wins. Hit a mine and you lose.{tail}")
+
+
+class MineRaceView(GuardedView):
+    def __init__(self, challenger: int, target: Optional[int], level: str):
+        super().__init__(timeout=300)
+        self.challenger, self.target, self.level = challenger, target, level
+        self.pick.options = [discord.SelectOption(label=lv.title(), value=lv, default=lv == level) for lv in ms.LEVELS]
+
+    @discord.ui.select(placeholder="Board size", options=[discord.SelectOption(label="Easy", value="easy")])
+    async def pick(self, interaction: discord.Interaction, select: discord.ui.Select):
+        if interaction.user.id not in (self.challenger, self.target) and self.target is not None:
+            return await interaction.response.send_message("Only the two players can change this.", ephemeral=True)
+        if interaction.user.id == self.challenger or self.target is not None:
+            self.level = select.values[0]
+            for opt in select.options:
+                opt.default = opt.value == self.level
+            return await interaction.response.edit_message(content=race_challenge_text(self.challenger, self.target, self.level), view=self)
+        await interaction.response.send_message("Only the challenger can change an open challenge.", ephemeral=True)
+
+    @discord.ui.button(label="Accept", style=discord.ButtonStyle.success)
+    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = interaction.user.id
+        if uid == self.challenger:
+            return await interaction.response.send_message("You can't accept your own challenge.", ephemeral=True)
+        if self.target is not None and uid != self.target:
+            return await interaction.response.send_message("This challenge isn't for you.", ephemeral=True)
+        error, match = race_new(self.challenger, uid, self.level, interaction.channel_id)
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        self.stop()
+        await interaction.response.edit_message(content=f"✅ <@{uid}> accepted! Race on **{self.level}**.", view=None)
+        await race_start(interaction.channel, match)
+
+    @discord.ui.button(label="Decline", style=discord.ButtonStyle.danger)
+    async def decline(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = interaction.user.id
+        if uid not in (self.challenger, self.target):
+            return await interaction.response.send_message("This challenge isn't for you.", ephemeral=True)
+        self.stop()
+        await interaction.response.edit_message(content="Challenge " + ("cancelled." if uid == self.challenger else "declined."), view=None)
+
+
+async def mines_race_command(channel, uid: int, text: str, interaction=None) -> Optional[str]:
+    """`P ms comp [@user] [easy|medium|hard]`: post a race challenge."""
+    level, target = "easy", None
+    for token in text.split():
+        if token.lower() in ms.LEVELS:
+            level = token.lower()
+        elif target is None and USER_TOKEN.fullmatch(token):
+            target = parse_user(token)
+        else:
+            return f"❌ Try `{PREFIX}ms comp @user hard` (levels: easy, medium, hard). Leave out the user for an open race."
+    sweep_mines()
+    if mine_game_of(uid) is not None:
+        return "❌ You're already in a Minesweeper game."
+    blocked = channel_block(channel.id, "mines")
+    if blocked:
+        return blocked
+    if target is not None:
+        if target == uid:
+            return "❌ You can't race yourself."
+        if block_message(target):
+            return "❌ They can't play right now."
+        if mine_game_of(target) is not None:
+            return f"❌ <@{target}> is already in a Minesweeper game."
+    view = MineRaceView(uid, target, level)
+    mentions = discord.AllowedMentions(users=[discord.Object(target)]) if target is not None else discord.AllowedMentions.none()
+    text_ = race_challenge_text(uid, target, level)
+    if interaction is not None:
+        await interaction.response.send_message(text_, view=view, allowed_mentions=mentions)
+    else:
+        await channel.send(text_, view=view, allowed_mentions=mentions)
+    return None
+
+
+class MineFillView(GuardedView):
+    """The winner's emoji button: every click fills one more blank tile of their board."""
+
+    def __init__(self, game: MineGame, emoji: str):
+        super().__init__(timeout=1800)
+        self.game, self.emoji = game, emoji
+        self.cells = [c for c in mc.blank_cells(game.board) if c not in game.fill]
+        random.shuffle(self.cells)
+        self.total = len(self.cells) + len(game.fill)
+        self.button = discord.ui.Button(emoji=emoji, label=f"{len(game.fill)}/{self.total}", style=discord.ButtonStyle.success,
+                                        disabled=not self.cells)
+        self.button.callback = self.click
+        self.add_item(self.button)
+
+    async def click(self, interaction: discord.Interaction):
+        if interaction.user.id != self.game.uid:
+            return await interaction.response.send_message("Only the winner can use this button.", ephemeral=True)
+        if self.cells:
+            self.game.fill[self.cells.pop()] = self.emoji
+        self.button.label = f"{len(self.game.fill)}/{self.total}"
+        if not self.cells:
+            self.button.disabled = True
+            self.button.label = f"All {self.total} filled 🎉"
+        embed, file = mines_view(self.game, self.game.final_note, self.game.final)
+        await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
+
+
+async def race_finish(channel, game: MineGame, final: str, extra: str, interaction=None) -> None:
+    """A racer cleared their board, hit a mine or gave up: pick the winner and show both final boards."""
+    match = game.match
+    me = game.uid
+    rival = match.other(me)
+    winner = me if final == "won" else rival
+    match.winner = winner
+    rg = mine_games.get(rival)
+    drop_mine_game(game)
+    seconds = game.board.seconds()
+    if final == "won":
+        mine_note = f"🏁 Cleared in **{ms.format_time(seconds)}**. You win the race against <@{rival}>!"
+        rival_note = f"<@{me}> cleared their board first. Here's where your mines were."
+        mine_final, rival_final = "won", "raced"
+    elif final == "lost":
+        mine_note = f"You hit a mine at **{ms.name(game.board.hit)}**. <@{rival}> wins the race."
+        rival_note = f"<@{me}> hit a mine, so you win the race!"
+        mine_final, rival_final = "lost", "raced_win"
+    else:
+        mine_note = f"You gave up. <@{rival}> wins the race."
+        rival_note = f"<@{me}> gave up, so you win the race!"
+        mine_final, rival_final = "quit", "raced_win"
+    if extra:
+        mine_note += "\n" + extra
+    if rg is not None and rg.board.status == "playing":
+        rg.board.status, rg.board.ended, rg.board.hit = "lost", time.time(), None   # shows where the mines were
+    boards = [(game, mine_note, mine_final, interaction), (rg, rival_note, rival_final, None)]
+    for g, note, fin, inter_ in boards:
+        if g is None:
+            continue
+        g.final, g.final_note = fin, note
+        view = None
+        if g.uid == winner:
+            emoji = mc.pick_emoji()
+            if mc.blank_cells(g.board):
+                await asyncio.to_thread(mc.load_emoji, emoji)   # may fetch the picture once; never blocks the bot
+                view = MineFillView(g, emoji)
+                g.final_note = note + f"\nTap {emoji} to fill your blank tiles with it!"
+                note = g.final_note
+        await post_mines(channel, g, note, fin, inter_, view=view, content=f"<@{g.uid}>")
 
 
 def mines_best_text(level: str) -> str:
@@ -1875,6 +2104,10 @@ async def mines_command(channel, uid: int, arg: str, interaction=None) -> Option
         game = mine_game_of(uid)
         if game is None:
             return "You have no game running."
+        if game.match is not None:
+            game.board.status, game.board.ended, game.board.hit = "lost", time.time(), None
+            await race_finish(channel, game, "quit", "", interaction)
+            return None
         mine_games.pop(uid, None)
         mine_stats.record(uid, game.board.level, False, game.board.seconds())
         game.board.status, game.board.ended = "lost", time.time()
@@ -1892,6 +2125,8 @@ async def mines_command(channel, uid: int, arg: str, interaction=None) -> Option
         else:
             await channel.send(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
         return None
+    if word in ("comp", "vs", "race", "versus", "compete"):
+        return await mines_race_command(channel, uid, extra, interaction)
     error, game, note = mines_start(uid, channel.id, arg)
     if error:
         return error
@@ -1940,10 +2175,15 @@ async def mines_settings(channel, uid: int, text: str, interaction=None) -> Opti
 
 
 async def mines_play(channel, uid: int, action: str, text: str, interaction=None) -> Optional[str]:
+    mine = mine_game_of(uid)
+    if mine is not None and mine.channel_id != channel.id:
+        return f"Your Minesweeper game is in <#{mine.channel_id}>. Play it there."
     error, game, note, final = mines_move(uid, action, text)
     if error:
         return error
-    game.channel_id = channel.id
+    if game.match is not None and final is not None:
+        await race_finish(channel, game, final, note, interaction)
+        return None
     await post_mines(channel, game, note, final, interaction)
     return None
 
@@ -2969,15 +3209,21 @@ async def history_cmd(interaction: discord.Interaction):
 
 
 @pocho.command(name="mines", description="Minesweeper: start a board, open or flag tiles")
-@app_commands.describe(action="What to do", tiles="A level to start, tiles like b4 c5, a level or wins for fastest times, or a setting like: chording off")
+@app_commands.describe(action="What to do", tiles="A level to start or race on, tiles like b4 c5, a level or wins for fastest times, or a setting like: chording off",
+                   opponent="Who to race (leave empty for an open race)")
 @app_commands.choices(action=[
     app_commands.Choice(name="start", value="start"), app_commands.Choice(name="open tiles", value="reveal"),
     app_commands.Choice(name="flag tiles", value="flag"), app_commands.Choice(name="quit", value="quit"),
     app_commands.Choice(name="fastest times", value="top"), app_commands.Choice(name="settings", value="settings"),
+    app_commands.Choice(name="race a player", value="race"),
 ])
-async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Optional[str] = None):
+async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Optional[str] = None,
+                    opponent: Optional[discord.User] = None):
     uid, text = interaction.user.id, tiles or ""
-    if action in ("reveal", "flag"):
+    if action == "race":
+        who_ = f"<@{opponent.id}> " if opponent else ""
+        error = await mines_race_command(interaction.channel, uid, f"{who_}{text}", interaction)
+    elif action in ("reveal", "flag"):
         error = await mines_play(interaction.channel, uid, action, text, interaction)
     elif action == "quit":
         error = await mines_command(interaction.channel, uid, "quit", interaction)
@@ -3362,6 +3608,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}ms settings`: turn chording and chord flagging on or off\n"
         f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same as typing tiles\n"
         f"`{PREFIX}ms quit`: give up and see the mines\n"
+        f"`{PREFIX}ms comp @user [easy|medium|hard]`: race a friend, each on your own board; first to clear wins, a mine loses (leave out the user for an open race)\n"
         f"`{PREFIX}lb mines`: fastest times (`{PREFIX}lb mines hard` for another level), `{PREFIX}lb mines wins`: most wins\n"
         "`/pocho mines`: the slash version"
         "\n\n**Chess**\n"
@@ -4040,7 +4287,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     if rest and command == "history":
         return None
     if command in ("mines", "ms") and rest and rest.lower().split()[0] not in (
-        "easy", "medium", "hard", "quit", "top", "best", "settings"
+        "easy", "medium", "hard", "quit", "top", "best", "settings", "comp", "race", "vs"
     ):
         return None
     if command in ("reveal", "flag") and not (rest and ms.looks_like_cells(rest)):

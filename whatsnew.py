@@ -12,6 +12,17 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "1.7",
+        "title": "Minesweeper races",
+        "sections": [
+            ("💣 Race a friend", [
+                "`P ms comp @user [easy|medium|hard]` (or `/pocho mines` > race a player) challenges someone. Leave out the user for an open race anyone can accept.",
+                "You each get your own random board. First to clear theirs wins, and hitting a mine loses right away.",
+                "The winner gets a random emoji button under their board. Tap it again and again to fill the blank tiles with it!",
+            ]),
+        ],
+    },
+    {
         "version": "1.6",
         "title": "Server admins can turn games on and off",
         "sections": [
