@@ -31,7 +31,7 @@ def _font(size: int, bold: bool = False):
     return ImageFont.load_default(size)
 
 
-def board_png(game: "cg.ChessGame") -> bytes:
+def board_png(game: "cg.ChessGame", flipped: bool = False) -> bytes:
     chess = cg.chess
     board = game.board
     w = LEFT + 8 * TILE + 8
@@ -45,7 +45,8 @@ def board_png(game: "cg.ChessGame") -> bytes:
     for rank in range(8):          # rank 0 is the 1st rank, drawn at the bottom
         for file in range(8):
             sq = chess.square(file, rank)
-            x, y = LEFT + file * TILE, TOP + (7 - rank) * TILE
+            col, row = (7 - file, rank) if flipped else (file, 7 - rank)   # flipped: Black at the bottom
+            x, y = LEFT + col * TILE, TOP + row * TILE
             light = (file + rank) % 2 == 1
             color = LIGHT if light else DARK
             if last is not None and sq in (last.from_square, last.to_square):
@@ -62,9 +63,11 @@ def board_png(game: "cg.ChessGame") -> bytes:
                 else:
                     d.text((x + TILE // 2, y + TILE // 2 + 2), glyph, font=piece_font, fill=(25, 25, 25), anchor="mm")
     for i in range(8):
-        d.text((LEFT + i * TILE + TILE // 2, TOP + 8 * TILE + BOTTOM // 2), "abcdefgh"[i].upper(),
+        letter = "abcdefgh"[7 - i if flipped else i].upper()
+        number = str(i + 1 if flipped else 8 - i)
+        d.text((LEFT + i * TILE + TILE // 2, TOP + 8 * TILE + BOTTOM // 2), letter,
                font=label, fill=(200, 204, 214), anchor="mm")
-        d.text((LEFT // 2, TOP + (7 - i) * TILE + TILE // 2), str(i + 1), font=label, fill=(200, 204, 214), anchor="mm")
+        d.text((LEFT // 2, TOP + i * TILE + TILE // 2), number, font=label, fill=(200, 204, 214), anchor="mm")
     out = io.BytesIO()
     img.save(out, "PNG")
     return out.getvalue()

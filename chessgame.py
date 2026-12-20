@@ -23,6 +23,39 @@ class ChessError(Exception):
     """A move or action that can't be done; the text is shown to the player."""
 
 
+class ChessTimeout(ChessError):
+    """The player to move ran out of time; the game is now over."""
+
+
+MAX_MINUTES, MAX_WINDOW, MAX_INCREMENT = 180, 600, 600
+
+
+def make_clock(minutes: int, window: int, increment: int) -> Optional[dict]:
+    """Timed-game settings. `minutes` is each player's total time; a move made in under `window` seconds
+    earns `increment` seconds back. 0 minutes means no clock; a 0 window or 0 increment means no bonus."""
+    if not (0 <= minutes <= MAX_MINUTES and 0 <= window <= MAX_WINDOW and 0 <= increment <= MAX_INCREMENT):
+        raise ChessError(f"Minutes must be 0 to {MAX_MINUTES}, seconds 0 to {MAX_WINDOW} and increment 0 to {MAX_INCREMENT}.")
+    if minutes == 0:
+        return None
+    return {"minutes": minutes, "window": window, "increment": increment}
+
+
+def clock_text(clock: Optional[dict]) -> str:
+    if not clock:
+        return "no clock"
+    text = f"{clock['minutes']} min each"
+    if clock["window"] and clock["increment"]:
+        text += f", +{clock['increment']}s for every move made in under {clock['window']}s"
+    return text
+
+
+def format_clock(seconds: float) -> str:
+    seconds = max(0, int(seconds + 0.999))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
 def looks_like_move(text: str) -> bool:
     return bool(MOVE_RE.match(text.strip()))
 
@@ -45,7 +78,8 @@ def clean_move(text: str) -> str:
 
 
 class ChessGame:
-    def __init__(self, white: int, black: int, channel_id: int, now: Optional[float] = None):
+    def __init__(self, white: int, black: int, channel_id: int, now: Optional[float] = None,
+                 clock: Optional[dict] = None):
         if not AVAILABLE:
             raise ChessError("Chess needs a library the host doesn't have yet. Redeploy the bot once on the host.")
         self.white, self.black = white, black
@@ -59,6 +93,10 @@ class ChessGame:
         self.last = self.started
         self.msg_id: Optional[int] = None
         self.msg_channel: Optional[int] = None
+        self.clock = clock
+        total = float(clock["minutes"] * 60) if clock else 0.0
+        self.time_left = {True: total, False: total}   # seconds left per colour, as of the last move
+        self.turn_start = self.started
 
     # ---- who ----
     @property
@@ -84,6 +122,38 @@ class ChessGame:
         return self.result is not None
 
     @property
+    def timed(self) -> bool:
+        return self.clock is not None
+
+    @property
+    def view_white(self) -> bool:
+        """Which side the board picture is drawn from: whoever is to move (the human, against the bot)."""
+        if self.over:
+            return True
+        if self.white < 0:
+            return False
+        if self.black < 0:
+            return True
+        return self.board.turn == chess.WHITE
+
+    def remaining(self, color: bool, now: Optional[float] = None) -> float:
+        """Seconds left for `color`; the player to move is still using their clock."""
+        now = time.time() if now is None else now
+        left = self.time_left[color]
+        if self.timed and not self.over and color == self.board.turn:
+            left -= max(0.0, now - self.turn_start)
+        return left
+
+    def flag_if_out_of_time(self, now: Optional[float] = None) -> bool:
+        """End the game if the player to move has used up their clock. True if it ended."""
+        if not self.timed or self.over or self.remaining(self.board.turn, now) > 0:
+            return False
+        self.result = "black" if self.board.turn == chess.WHITE else "white"
+        self.reason = "running out of time"
+        self.time_left[self.board.turn] = 0.0
+        return True
+
+    @property
     def winner(self) -> Optional[int]:
         return {"white": self.white, "black": self.black}.get(self.result or "")
 
@@ -97,6 +167,8 @@ class ChessGame:
             raise ChessError("You're not playing in this game.")
         if uid != self.to_move:
             raise ChessError("It's not your turn.")
+        if self.flag_if_out_of_time(now):
+            raise ChessTimeout("⏰ You ran out of time.")
         raw = clean_move(text)
         try:
             if re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbnQRBN]?", raw):
@@ -111,7 +183,14 @@ class ChessGame:
         except (ValueError, chess.InvalidMoveError, chess.IllegalMoveError):
             raise ChessError(f"`{text.strip()}` isn't a legal move here.") from None
         shown = self.board.san(mv)
+        if self.timed:
+            mover = self.board.turn
+            took = max(0.0, now - self.turn_start)
+            self.time_left[mover] -= took
+            if self.clock["window"] and self.clock["increment"] and took < self.clock["window"]:
+                self.time_left[mover] += self.clock["increment"]
         self.board.push(mv)
+        self.turn_start = now
         self.moves.append(mv.uci())
         self.draw_offer = None
         self.last = now
@@ -197,11 +276,15 @@ class ChessGame:
         return {
             "white": self.white, "black": self.black, "channel": self.channel_id, "moves": self.moves,
             "draw_offer": self.draw_offer, "started": self.started, "last": self.last,
+            "clock": self.clock, "left_white": self.time_left[True], "left_black": self.time_left[False],
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "ChessGame":
-        g = cls(int(d["white"]), int(d["black"]), int(d["channel"]), now=float(d.get("started", time.time())))
+        clock = d.get("clock")
+        if clock is not None:
+            clock = make_clock(int(clock["minutes"]), int(clock["window"]), int(clock["increment"]))
+        g = cls(int(d["white"]), int(d["black"]), int(d["channel"]), now=float(d.get("started", time.time())), clock=clock)
         for uci in d.get("moves", []):
             mv = chess.Move.from_uci(uci)
             if mv not in g.board.legal_moves:
@@ -210,6 +293,9 @@ class ChessGame:
             g.moves.append(uci)
         g.draw_offer = d.get("draw_offer")
         g.last = float(d.get("last", g.started))
+        if clock is not None:
+            g.time_left = {True: float(d["left_white"]), False: float(d["left_black"])}
+        g.turn_start = time.time()   # a restart doesn't cost anyone clock time
         return g
 
 
