@@ -2102,7 +2102,7 @@ def winemoji_command(uid: int, text: str) -> str:
     else:
         emoji = mc.clean_emoji(words[0])
         if emoji is None:
-            return "❌ Pick one normal emoji (no flags, numbers or custom server emojis), like 🦊 or 🚀."
+            return "❌ Send exactly one emoji, like 🦊 or 🇵🇰. Custom server emojis can't be used."
     for g in games:
         win_emoji.set(uid, g, emoji)
     return "✅ Done.\n" + winemoji_text(uid)

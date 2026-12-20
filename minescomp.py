@@ -7,12 +7,13 @@ import io
 import json
 import os
 import random
+import re
 import tempfile
 import unicodedata
 import urllib.request
 from typing import Optional
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
 
 # Plain single emoji only: no flags, no digits or keycaps, no skin-tone or joined sequences.
 EMOJIS = [
@@ -35,6 +36,9 @@ def pick_emoji(rng: Optional[random.Random] = None) -> str:
 
 
 def _from_font(emoji: str) -> Optional[Image.Image]:
+    plain = emoji.replace("\ufe0f", "")
+    if len(plain) > 1 and not features.check("raqm"):
+        return None   # without the text-layout library a flag or family would draw as separate pieces
     for path in FONT_PATHS:
         try:
             font = ImageFont.truetype(path, 109)   # colour-emoji fonts only come in this one size
@@ -90,14 +94,21 @@ def blank_cells(board) -> list:
     return sorted(cell for cell in board.revealed if board.count(*cell) == 0)
 
 
+_UNIT = (r"(?:[\U0001F1E6-\U0001F1FF]{2}|[0-9#*]\ufe0f?\u20e3|\U0001F3F4[\U000E0020-\U000E007E]+\U000E007F"
+         r"|[^\x00-\x7f\s\U0001F1E6-\U0001F1FF](?:\ufe0f|[\U0001F3FB-\U0001F3FF])?)")
+_EMOJI = re.compile(rf"{_UNIT}(?:\u200d{_UNIT})*")
+
+
 def clean_emoji(text: str) -> Optional[str]:
-    """One plain emoji (no flags, digits, keycaps or joined sequences), or None."""
-    text = (text or "").strip().replace("\ufe0f", "")
-    if len(text) != 1:
+    """One emoji of any kind (flags, keycaps, skin tones and joined families included), or None."""
+    text = (text or "").strip()
+    if not text or len(text) > 30 or not _EMOJI.fullmatch(text):
         return None
-    o = ord(text)
-    if o < 0x80 or 0x1F1E6 <= o <= 0x1F1FF or unicodedata.category(text) != "So":
-        return None
+    for ch in text:
+        if ch.isascii() or ch in "\ufe0f\u200d\u20e3" or 0x1F3FB <= ord(ch) <= 0x1F3FF or 0xE0020 <= ord(ch) <= 0xE007F:
+            continue
+        if unicodedata.category(ch) not in ("So", "Sk", "Sm"):   # letters and the like are not emoji
+            return None
     return text
 
 
