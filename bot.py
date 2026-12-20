@@ -13,6 +13,7 @@ Environment variables:
   UPDATE_TOKEN   (optional) fine-grained token with Contents READ on that repo; turns on P update
   RESTART_FILE   (optional) where a pending restart is remembered (default restart.json)
   MINES_FILE     (optional) Minesweeper stats (default mines.json)
+  MINES_SETTINGS_FILE (optional) Minesweeper settings per player (default mines_settings.json)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
   RATINGS_FILE   (optional) where ranked Elo is saved (default ratings.json)
@@ -79,6 +80,7 @@ FLAGS_PATH = os.environ.get("FLAGS_FILE", "flags.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
 RESTART_PATH = os.environ.get("RESTART_FILE", "restart.json")
 MINES_PATH = os.environ.get("MINES_FILE", "mines.json")
+MINES_SETTINGS_PATH = os.environ.get("MINES_SETTINGS_FILE", "mines_settings.json")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 updater = Updater(
     os.environ.get("UPDATE_REPO", "opaquxe1-ux/Pocho"), os.environ.get("UPDATE_TOKEN"),
@@ -86,7 +88,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -105,6 +107,7 @@ ratings = Ratings(RATINGS_PATH)
 prefixes = Prefixes(PREFIXES_PATH)
 flags = Flags(FLAGS_PATH)
 mine_stats = ms.MineStats(MINES_PATH)
+mine_settings = ms.MineSettings(MINES_SETTINGS_PATH)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
 
@@ -1646,7 +1649,7 @@ def mines_view(game: MineGame, note: str = "", final: Optional[str] = None) -> t
     e.add_field(name="Time", value=ms.format_time(b.seconds()), inline=True)
     e.add_field(name="Level", value=f"{b.level.title()} ({b.cols}×{b.rows}, {b.mine_count} mines)", inline=True)
     if final is None:
-        e.set_footer(text=f"Type a tile like b4 to open it, or f b4 to flag it. {PREFIX}mines quit to stop.")
+        e.set_footer(text=f"Type a tile like b4 to open it, or f b4 to flag it. {PREFIX}ms quit to stop.")
     e.set_image(url="attachment://minesweeper.png")
     return e, _file(board_png(b), "minesweeper.png")
 
@@ -1669,26 +1672,37 @@ def mines_start(uid: int, channel_id: int, level_text: str = "") -> tuple[Option
 
 
 def mines_move(uid: int, action: str, text: str) -> tuple[Optional[str], Optional[MineGame], str, Optional[str]]:
-    """Open or flag tiles. Returns (error, game, note, final) where final is won/lost when it ended."""
+    """Open or flag tiles. Returns (error, game, note, final) where final is won/lost when it ended.
+
+    Tiles that can't be played (already open, flagged) are skipped with a note; the rest still go through.
+    When nothing at all changed, the notes come back as the `error` so no new board is posted.
+    """
     game = mine_game_of(uid)
     if game is None:
         return f"You have no game running. Start one with `{PREFIX}mines`.", None, "", None
     b = game.board
+    settings = mine_settings.get(uid)
+    notes: list[str] = []
     try:
         cells = ms.parse_cells(text, b)
-        opened_before = len(b.revealed)
+        before = (len(b.revealed), len(b.flags), b.status)
         for r, c in cells:
             if action == "flag":
-                b.toggle_flag(r, c)
+                note = b.toggle_flag(r, c, chordflag=settings["chordflag"])
             else:
-                b.reveal(r, c)
+                note = b.reveal(r, c, chord=settings["chording"])
+            if note:
+                notes.append(note)
             if b.status != "playing":
                 break
     except ms.MineError as err:
         return f"❌ {err}", None, "", None
     game.last = time.time()
+    extra = "\n".join(f"ℹ️ {n}" for n in notes)
+    if (len(b.revealed), len(b.flags), b.status) == before:
+        return (extra or "ℹ️ Nothing changed."), None, "", None
     if b.status == "playing":
-        return None, game, "", None
+        return None, game, extra, None
     mine_games.pop(uid, None)
     seconds = b.seconds()
     won = b.status == "won"
@@ -1696,7 +1710,7 @@ def mines_move(uid: int, action: str, text: str) -> tuple[Optional[str], Optiona
     note = f"Cleared in **{ms.format_time(seconds)}**." + (" 🏅 New personal best!" if new_best else "") if won else (
         f"You hit a mine at **{ms.name(b.hit)}** after {ms.format_time(seconds)}."
     )
-    return None, game, note, b.status
+    return None, game, (note + ("\n" + extra if extra else "")), b.status
 
 
 async def post_mines(channel, game: MineGame, note: str = "", final: Optional[str] = None, interaction=None) -> None:
@@ -1740,6 +1754,8 @@ async def mines_command(channel, uid: int, arg: str, interaction=None) -> Option
     """`P mines [easy|medium|hard|quit|top [level]]`. Returns an error text, or None when it posted."""
     word, _, extra = arg.strip().partition(" ")
     word = word.lower()
+    if word in ("settings", "setting", "options"):
+        return await mines_settings(channel, uid, extra, interaction)
     if word in ("quit", "stop", "end", "giveup"):
         game = mine_game_of(uid)
         if game is None:
@@ -1765,6 +1781,46 @@ async def mines_command(channel, uid: int, arg: str, interaction=None) -> Option
     if error:
         return error
     await post_mines(channel, game, note, None, interaction)
+    return None
+
+
+def mines_settings_text(uid: int) -> str:
+    cur = mine_settings.get(uid)
+    on = lambda v: "**ON**" if v else "**off**"
+    return (
+        "**Minesweeper settings**\n"
+        f"Chording: {on(cur['chording'])}\n"
+        "Typing an opened number whose flags match it opens the other tiles around it.\n\n"
+        f"Chord flagging: {on(cur['chordflag'])}\n"
+        "`f` on an opened number flags all the tiles around it, when they must all be mines "
+        "(as many hidden tiles as the number).\n\n"
+        f"Change them with `{PREFIX}ms settings chording off` or `{PREFIX}ms settings chordflag on`. "
+        "Leave out on/off to switch it the other way."
+    )
+
+
+async def mines_settings(channel, uid: int, text: str, interaction=None) -> Optional[str]:
+    parts = text.lower().split()
+    if parts:
+        key = ms.SETTING_NAMES.get(parts[0])
+        if key is None:
+            return "Settings are `chording` and `chordflag`, like `ms settings chording off`."
+        if len(parts) > 1:
+            word = parts[1]
+            if word in ("on", "true", "yes", "enable", "1"):
+                value = True
+            elif word in ("off", "false", "no", "disable", "0"):
+                value = False
+            else:
+                return "Say `on` or `off`."
+        else:
+            value = not mine_settings.get(uid)[key]
+        mine_settings.set(uid, key, value)
+    embeds = info_embeds(mines_settings_text(uid))
+    if interaction is not None:
+        await interaction.response.send_message(embed=embeds[0], ephemeral=True)
+    else:
+        await channel.send(embed=embeds[0])
     return None
 
 
@@ -2181,11 +2237,11 @@ async def history_cmd(interaction: discord.Interaction):
 
 
 @pocho.command(name="mines", description="Minesweeper: start a board, open or flag tiles")
-@app_commands.describe(action="What to do", tiles="A level (easy, medium, hard) to start, or tiles like b4 c5")
+@app_commands.describe(action="What to do", tiles="A level to start, tiles like b4 c5, or a setting like: chording off")
 @app_commands.choices(action=[
     app_commands.Choice(name="start", value="start"), app_commands.Choice(name="open tiles", value="reveal"),
     app_commands.Choice(name="flag tiles", value="flag"), app_commands.Choice(name="quit", value="quit"),
-    app_commands.Choice(name="fastest times", value="top"),
+    app_commands.Choice(name="fastest times", value="top"), app_commands.Choice(name="settings", value="settings"),
 ])
 async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Optional[str] = None):
     uid, text = interaction.user.id, tiles or ""
@@ -2195,6 +2251,8 @@ async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Option
         error = await mines_command(interaction.channel, uid, "quit", interaction)
     elif action == "top":
         error = await mines_command(interaction.channel, uid, f"top {text}", interaction)
+    elif action == "settings":
+        error = await mines_command(interaction.channel, uid, f"settings {text}", interaction)
     else:
         error = await mines_command(interaction.channel, uid, text, interaction)
     if error:
@@ -2325,7 +2383,7 @@ def match_command(message_or_text, guild_id) -> Optional[tuple[str, str]]:
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
-    "queue", "unqueue", "mines", "reveal", "flag",
+    "queue", "unqueue", "mines", "ms", "reveal", "flag",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -2499,10 +2557,13 @@ def commands_text(uid: int) -> str:
         )
     text += (
         "\n\n**Minesweeper**\n"
-        f"`{PREFIX}mines`: start an easy board (`{PREFIX}mines medium` or `{PREFIX}mines hard` for bigger ones)\n"
+        f"`{PREFIX}ms` (or `{PREFIX}mines`): start an easy board. `{PREFIX}ms medium` and `{PREFIX}ms hard` are bigger\n"
         "Then type a tile like `b4` to open it, or `f b4` to flag it. You can send several: `b4 c5 d6`\n"
-        f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same thing, with the command\n"
-        f"`{PREFIX}mines quit`: give up and see the mines\n"
+        "Chording: type an opened number once its mines are flagged and it opens the rest around it. "
+        "Chord flagging: `f` on an opened number flags its mines when they are certain\n"
+        f"`{PREFIX}ms settings`: turn chording and chord flagging on or off\n"
+        f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same as typing tiles\n"
+        f"`{PREFIX}ms quit`: give up and see the mines\n"
         f"`{PREFIX}lb mines`: fastest times (`{PREFIX}lb mines hard` for another level)\n"
         "`/pocho mines`: the slash version"
     )
@@ -2978,7 +3039,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
-    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "reveal", "flag",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag",
 }
 
 
@@ -3005,7 +3066,9 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if rest and command == "history":
         return None
-    if command == "mines" and rest and rest.lower().split()[0] not in ("easy", "medium", "hard", "quit", "top", "best"):
+    if command in ("mines", "ms") and rest and rest.lower().split()[0] not in (
+        "easy", "medium", "hard", "quit", "top", "best", "settings"
+    ):
         return None
     if command in ("reveal", "flag") and not (rest and ms.looks_like_cells(rest)):
         return None
@@ -3057,7 +3120,7 @@ async def handle_prefix(message: discord.Message) -> bool:
             text = history_text(gid)
         elif rest.lower() in ("ranked", "rank", "r"):
             text = ranked_leaderboard_text()
-        elif rest.lower().split()[:1] == ["mines"]:
+        elif rest.lower().split()[:1] in (["mines"], ["ms"]):
             level = (rest.lower().split()[1:] or ["easy"])[0]
             text = mines_best_text(level) if level in ms.LEVELS else "❌ Pick a level: `easy`, `medium` or `hard`."
         else:
@@ -3082,7 +3145,7 @@ async def handle_prefix(message: discord.Message) -> bool:
                 f"Lobby opened! Others type `{PREFIX}join`. When 2 to {MAX_PLAYERS} are in, "
                 f"the host types `{PREFIX}start` again.",
             )
-    elif command == "mines":
+    elif command in ("mines", "ms"):
         error = await mines_command(message.channel, uid, rest)
         if error:
             await reply_temp(message, error)
