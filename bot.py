@@ -3528,14 +3528,6 @@ async def send_owner_help(message, args, say) -> None:
     await say("📬 Sent to your DMs." if target == message.author.id else f"📬 Sent to <@{target}>'s DMs.")
 
 
-def turned_off_line() -> str:
-    rows = disabled_list()
-    if not rows:
-        return "Turned off: nothing"
-    servers = {channel_guild_id(c) for _, c in rows}
-    return f"Turned off: {len(rows)} setting{'s' if len(rows) != 1 else ''} in {len(servers)} server{'s' if len(servers) != 1 else ''} ({PREFIX}server <id> shows one)"
-
-
 # What the bot needs in a channel to run games: (permission name, label, required)
 CHANNEL_NEEDS = (
     ("view_channel", "View Channel", True), ("send_messages", "Send Messages", True),
@@ -3637,7 +3629,6 @@ def debug_text() -> str:
         chess_debug_line(),
         f"Minesweeper: {len(mine_games)} running   Background loops: "
         + (", ".join(f"{n} {'running' if not t.done() else 'STOPPED'}" for n, t in sorted(loop_tasks.items())) or "none yet"),
-        turned_off_line(),
         f"Typed commands (Message Content Intent): {'on' if prefix_enabled else 'OFF, slash only'}",
         f"Backups: {'on' if backup.enabled else 'off'}",
         f"Banned or blacklisted: {len(blocklist.blacklisted) + len(blocklist.active_bans())}   "
