@@ -80,52 +80,74 @@ class Board:
             self.flags = set(self.mines)
 
     # ---- moves ----
-    def reveal(self, r: int, c: int, now: Optional[float] = None) -> None:
+    def hidden_around(self, r: int, c: int) -> list:
+        return [n for n in self.neighbors(r, c) if n not in self.revealed]
+
+    def reveal(self, r: int, c: int, now: Optional[float] = None, chord: bool = True) -> Optional[str]:
+        """Open a tile. Returns a short note when there was something to tell the player."""
         now = time.time() if now is None else now
         if self.status != "playing":
             raise MineError("This game is over.")
         cell = (r, c)
+        label = name(cell)
         if cell in self.flags:
-            raise MineError(f"{name(cell)} is flagged. Unflag it first with `flag {name(cell)}`.")
+            return f"{label} has a flag, so I left it. Remove the flag first with `f {label}`."
+        if cell in self.revealed:
+            # Chording: an opened number with exactly that many flags around it opens the other tiles.
+            if chord and self._chord(r, c, now):
+                return None
+            return f"{label} is already open."
         if self.mines is None:
             self._place(cell)
             self.started = now
-        if cell in self.revealed:
-            return self.chord(r, c, now)
         if cell in self.mines:
             self.status, self.hit, self.ended = "lost", cell, now
-            return
+            return None
         self._flood(cell)
         self._finish_check(now)
+        return None
 
-    def chord(self, r: int, c: int, now: Optional[float] = None) -> None:
-        """On a revealed number with enough flags around it, reveal all its other neighbours."""
-        now = time.time() if now is None else now
+    def _chord(self, r: int, c: int, now: float) -> bool:
+        """Open the unflagged tiles around an opened number whose flags match it. True if it did."""
         n = self.count(r, c)
-        near = list(self.neighbors(r, c))
-        if n == 0 or sum(1 for x in near if x in self.flags) != n:
-            return
-        for x in near:
-            if x in self.flags or x in self.revealed:
-                continue
+        near = self.hidden_around(r, c)
+        flagged = [x for x in near if x in self.flags]
+        todo = [x for x in near if x not in self.flags]
+        if n == 0 or len(flagged) != n or not todo:
+            return False
+        for x in todo:
             if x in self.mines:
                 self.status, self.hit, self.ended = "lost", x, now
-                return
+                return True
             self._flood(x)
         self._finish_check(now)
+        return True
 
-    def toggle_flag(self, r: int, c: int) -> None:
+    def toggle_flag(self, r: int, c: int, chordflag: bool = True) -> Optional[str]:
+        """Flag or unflag a tile. On an opened number, flags all its mines when they are certain."""
         if self.status != "playing":
             raise MineError("This game is over.")
         cell = (r, c)
+        label = name(cell)
         if cell in self.revealed:
-            raise MineError(f"{name(cell)} is already open.")
+            n = self.count(r, c)
+            hidden = self.hidden_around(r, c)
+            if chordflag and n and len(hidden) == n:
+                todo = [x for x in hidden if x not in self.flags]
+                if not todo:
+                    return f"{label} is already open and its {n} mine{'s are' if n != 1 else ' is'} already flagged."
+                if len(self.flags) + len(todo) > self.mine_count:
+                    return f"You don't have enough flags left to flag around {label}."
+                self.flags.update(todo)
+                return f"Flagged {len(todo)} mine{'s' if len(todo) != 1 else ''} around {label}."
+            return f"{label} is already open."
         if cell in self.flags:
             self.flags.discard(cell)
-        else:
-            if len(self.flags) >= self.mine_count:
-                raise MineError(f"You've used all {self.mine_count} flags. Remove one first.")
-            self.flags.add(cell)
+            return None
+        if len(self.flags) >= self.mine_count:
+            return f"You've used all {self.mine_count} flags. Remove one first."
+        self.flags.add(cell)
+        return None
 
 
 def name(cell: tuple) -> str:
@@ -215,6 +237,43 @@ class MineStats:
         ]
         rows.sort(key=lambda r: (r[1], r[0]))
         return rows[:limit]
+
+
+SETTING_NAMES = {
+    "chording": "chording", "chord": "chording",
+    "chordflag": "chordflag", "chordflagging": "chordflag", "flagchord": "chordflag", "chordflags": "chordflag",
+}
+DEFAULT_SETTINGS = {"chording": True, "chordflag": True}
+
+
+class MineSettings:
+    """Each player's own Minesweeper switches (chording and chord flagging). Both default to on."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.data: dict = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                self.data = json.load(f)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as err:
+            print(f"Couldn't read {path}: {err}. Starting empty.")
+
+    def get(self, uid: int) -> dict:
+        mine = self.data.get(str(int(uid)), {})
+        return {k: bool(mine.get(k, default)) for k, default in DEFAULT_SETTINGS.items()}
+
+    def set(self, uid: int, key: str, value: bool) -> None:
+        self.data.setdefault(str(int(uid)), {})[key] = bool(value)
+        directory = os.path.dirname(os.path.abspath(self.path))
+        try:
+            fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+        except OSError as err:
+            print(f"Couldn't save {self.path}: {err}")
 
 
 def format_time(seconds: int) -> str:
