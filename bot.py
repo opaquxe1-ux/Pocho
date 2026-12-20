@@ -15,6 +15,7 @@ Environment variables:
   MINES_FILE     (optional) Minesweeper stats (default mines.json)
   MINES_SETTINGS_FILE (optional) Minesweeper settings per player (default mines_settings.json)
   WINEMOJI_FILE (optional) Each player's chosen victory emoji (default winemoji.json)
+  COSMETICS_FILE (optional) Who owns, shares and wears which cosmetics (default cosmetics.json)
   CHESS_FILE / CHESS_STATS_FILE / CHESS_SETTINGS_FILE (optional) chess games in progress / stats / saved timed settings
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
@@ -27,6 +28,7 @@ Environment variables:
   BLOCKLIST_FILE (optional) where bans and the blacklist are saved (default blocklist.json)
 """
 import asyncio
+import types
 import contextvars
 import io
 import os
@@ -46,6 +48,8 @@ from updater import UpdateError, Updater
 import minesweeper as ms
 import chessgame as cg
 import chess_render as cr
+import chess_skins as skins
+import cosmetics as cos
 import chess_ai as ca
 import whatsnew
 import minescomp as mc
@@ -94,6 +98,7 @@ CHESS_PATH = os.environ.get("CHESS_FILE", "chess_games.json")
 CHESS_STATS_PATH = os.environ.get("CHESS_STATS_FILE", "chess_stats.json")
 CHESS_SETTINGS_PATH = os.environ.get("CHESS_SETTINGS_FILE", "chess_settings.json")
 WINEMOJI_PATH = os.environ.get("WINEMOJI_FILE", "winemoji.json")
+COSMETICS_PATH = os.environ.get("COSMETICS_FILE", "cosmetics.json")
 CHESS_IDLE_SECONDS = float(os.environ.get("CHESS_IDLE_MINUTES", "30")) * 60
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 updater = Updater(
@@ -102,7 +107,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -126,6 +131,7 @@ chess_store = cg.ChessStore(CHESS_PATH)
 chess_stats = cg.ChessStats(CHESS_STATS_PATH)
 chess_settings = cg.ChessSettings(CHESS_SETTINGS_PATH)
 win_emoji = mc.WinEmoji(WINEMOJI_PATH)
+cosmetic_store = cos.Cosmetics(COSMETICS_PATH, OWNER_ID)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
 
@@ -2112,6 +2118,175 @@ def winemoji_command(uid: int, text: str) -> str:
     return "✅ Done.\n" + winemoji_text(uid)
 
 
+# ---------------------------------------------------------------------------
+# Cosmetics: P inv, P equip, P unequip, P share, P unshare, P coown, P uncoown, P access
+# ---------------------------------------------------------------------------
+
+ROLE_LABEL = {"owner": "👑 owner", "coowner": "🤝 co-owner", "access": "🔑 access", "free": "free for everyone"}
+NO_PINGS = discord.AllowedMentions.none()
+
+
+def cos_inventory_embed(uid: int) -> discord.Embed:
+    e = discord.Embed(title="🎒 Your inventory", color=discord.Color.blurple())
+    for game, (emoji, name) in cos.GAMES.items():
+        items = cosmetic_store.owned_by(uid, game)
+        worn = cosmetic_store.equipped(uid, game)
+        lines = []
+        for item in items:
+            info = cos.ITEMS[item]
+            mark = "✅" if item == worn else "▫️"
+            tag = ROLE_LABEL[cosmetic_store.role(uid, item)]
+            anim = " 🎞️ animated" if info["animated"] else ""
+            lines.append(f"{mark} **{info['name']}** ({tag}){anim}\n{info['desc']}")
+        e.add_field(name=f"{emoji} {name}", value="\n".join(lines) or "No cosmetics yet.", inline=False)
+    e.set_footer(text=f"{PREFIX}equip chess galaxy: wear one · {PREFIX}unequip chess: back to the normal board")
+    return e
+
+
+def cos_split_words(rest: str) -> tuple[list[int], Optional[str], list[str]]:
+    """Pull the @mentions out of a command; return (user ids, game if one was named first, other words)."""
+    users, words = [], []
+    for token in rest.split():
+        m = USER_TOKEN.fullmatch(token)
+        if m:
+            users.append(int(m.group(1) or m.group(2)))
+        else:
+            words.append(token)
+    game = None
+    if words and words[0].lower() in cos.GAME_ALIASES:
+        game, words = cos.GAME_ALIASES[words[0].lower()], words[1:]
+    return list(dict.fromkeys(users)), game, words
+
+
+def cos_items_named(uid: int, game: Optional[str], words: list[str], need_share: bool) -> tuple[list[str], Optional[str]]:
+    """The cosmetics a command is about ('all' = every one you may share), or (those, an error text)."""
+    name = " ".join(words)
+    if not name:
+        return [], "❌ Say which cosmetic, like `galaxy` (or `all`)."
+    if name.lower() == "all":
+        items = [i for i, info in cos.ITEMS.items()
+                 if not info["default"] and (game is None or info["game"] == game) and cosmetic_store.can_share(uid, i)]
+        return items, None if items else "❌ You don't have any cosmetics you can share."
+    item = cos.find_item(name, game)
+    if item is None:
+        return [], f"❌ There's no cosmetic called `{name}`. `{PREFIX}inv` shows yours."
+    if cos.ITEMS[item]["default"]:
+        return [], f"❌ **{cos.ITEMS[item]['name']}** is free for everyone, nothing to share."
+    if need_share and not cosmetic_store.can_share(uid, item):
+        return [], f"❌ You can't share **{cos.ITEMS[item]['name']}**: only the owner and co-owners can."
+    return [item], None
+
+
+def equip_command(uid: int, rest: str) -> str:
+    _, game, words = cos_split_words(rest)
+    name = " ".join(words)
+    if not name:
+        return f"❌ Try `{PREFIX}equip chess galaxy`. `{PREFIX}inv` shows what you have."
+    item = cos.find_item(name, game)
+    if item is None:
+        return f"❌ There's no cosmetic called `{name}`. `{PREFIX}inv` shows what you have."
+    info = cos.ITEMS[item]
+    if not cosmetic_store.can_use(uid, item):
+        return f"❌ You don't have **{info['name']}**. Ask the owner or a co-owner for access."
+    cosmetic_store.equip(uid, item)
+    emoji, game_name = cos.GAMES[info["game"]]
+    extra = ""
+    if info["game"] == "chess":
+        extra = " Boards show the skin of the first player in the game who is wearing one (White first)."
+    return f"✅ You're wearing **{info['name']}** in {game_name}.{extra}"
+
+
+def unequip_command(uid: int, rest: str) -> str:
+    _, game, words = cos_split_words(rest)
+    if game is None and words and words[0].lower() in ("all", "everything"):
+        for g in cos.GAMES:
+            cosmetic_store.unequip(uid, g)
+        return "✅ Back to the normal look everywhere."
+    if game is None and words:
+        item = cos.find_item(" ".join(words))
+        game = cos.ITEMS[item]["game"] if item else None
+    if game is None:
+        return f"❌ Try `{PREFIX}unequip chess`."
+    had = cosmetic_store.unequip(uid, game)
+    return f"✅ Back to the normal {cos.GAMES[game][1]} look." if had else f"You weren't wearing anything in {cos.GAMES[game][1]}."
+
+
+def share_command(uid: int, rest: str, grant: bool) -> str:
+    users, game, words = cos_split_words(rest)
+    verb = "share" if grant else "unshare"
+    if not users:
+        return f"❌ Say who: `{PREFIX}{verb} galaxy @user` (or `all` instead of a name)."
+    if len(users) > 10:
+        return "❌ Up to 10 people at a time."
+    items, error = cos_items_named(uid, game, words, need_share=True)
+    if error:
+        return error
+    lines = []
+    for item in items:
+        name = cos.ITEMS[item]["name"]
+        for target in users:
+            if target == cosmetic_store.owner_id:
+                lines.append(f"<@{target}> is the owner of **{name}**.")
+            elif grant:
+                lines.append(f"🔑 <@{target}> can now use **{name}**." if cosmetic_store.grant(item, target)
+                             else f"<@{target}> already has **{name}**.")
+            else:
+                was = cosmetic_store.revoke(item, target, remove_coowner=uid == OWNER_ID)
+                if was == "coowner-protected":
+                    lines.append(f"❌ <@{target}> is a co-owner of **{name}**: only the owner can remove that.")
+                elif was is None:
+                    lines.append(f"<@{target}> didn't have **{name}**.")
+                else:
+                    lines.append(f"✅ <@{target}> no longer has **{name}**.")
+    return "\n".join(lines)
+
+
+def coown_command(uid: int, rest: str, add: bool) -> str:
+    if uid != OWNER_ID:
+        return "hahahahaha loser"
+    users, game, words = cos_split_words(rest)
+    verb = "coown" if add else "uncoown"
+    if not users:
+        return f"❌ Say who: `{PREFIX}{verb} galaxy @user` (or `all`)."
+    if len(users) > 10:
+        return "❌ Up to 10 people at a time."
+    items, error = cos_items_named(uid, game, words, need_share=True)
+    if error:
+        return error
+    lines = []
+    for item in items:
+        name = cos.ITEMS[item]["name"]
+        for target in users:
+            if target == OWNER_ID:
+                lines.append("You already own everything.")
+            elif add:
+                lines.append(f"🤝 <@{target}> is now a co-owner of **{name}**." if cosmetic_store.make_coowner(item, target)
+                             else f"<@{target}> is already a co-owner of **{name}**.")
+            else:
+                lines.append(f"✅ <@{target}> is no longer a co-owner of **{name}** (they keep access; `{PREFIX}unshare` removes that too)."
+                             if cosmetic_store.remove_coowner(item, target)
+                             else f"<@{target}> isn't a co-owner of **{name}**.")
+    return "\n".join(lines)
+
+
+def access_command(uid: int, rest: str) -> str:
+    _, game, words = cos_split_words(rest)
+    items, error = cos_items_named(uid, game, words, need_share=True)
+    if error:
+        return error
+    lines = []
+    for item in items:
+        co = cosmetic_store.coowners(item)
+        plain = [u for u in cosmetic_store.users(item) if u not in co]
+        lines.append(
+            f"**{cos.ITEMS[item]['name']}**\n"
+            f"👑 Owner: <@{cosmetic_store.owner_id}>\n"
+            f"🤝 Co-owners: {', '.join(f'<@{u}>' for u in co) or 'nobody'}\n"
+            f"🔑 Access: {', '.join(f'<@{u}>' for u in plain) or 'nobody'}"
+        )
+    return "\n\n".join(lines)
+
+
 def mines_best_text(level: str) -> str:
     rows = mine_stats.best_times(level)
     head = f"**Fastest {level} times**"
@@ -2339,7 +2514,24 @@ def chess_new(a: int, b: int, channel_id: int, clock: Optional[dict] = None) -> 
     return None, game
 
 
-def chess_embed(game: "cg.ChessGame", note: str = "") -> tuple[discord.Embed, discord.File]:
+def chess_skin(game: "cg.ChessGame") -> str:
+    """The board skin shown: the first human player (White first) wearing one, else the classic board."""
+    return cosmetic_store.skin_for_players(chess_humans(game), "chess")
+
+
+def chess_fill_pics(game: "cg.ChessGame"):
+    fill = getattr(game, "fill", None)
+    return {sq: mc.tile_image(emoji, 46) for sq, emoji in fill.items()} if fill else None
+
+
+async def chess_embed_async(game: "cg.ChessGame", note: str = "") -> tuple[discord.Embed, discord.File]:
+    """chess_embed, with the board drawn in a thread (an animated skin takes a moment)."""
+    snapshot = types.SimpleNamespace(board=game.board.copy(), moves=list(game.moves))
+    board = await asyncio.to_thread(skins.render, chess_skin(game), snapshot, not game.view_white, chess_fill_pics(game))
+    return chess_embed(game, note, board)
+
+
+def chess_embed(game: "cg.ChessGame", note: str = "", board=None) -> tuple[discord.Embed, discord.File]:
     if game.over:
         color = discord.Color.gold() if game.result != "draw" else discord.Color.dark_grey()
         title = "♚ Game over"
@@ -2369,10 +2561,11 @@ def chess_embed(game: "cg.ChessGame", note: str = "") -> tuple[discord.Embed, di
         e.set_footer(text="Type a move like e4, Nf3 or O-O. Buttons below to resign or offer a draw." if not game.over else "Good game!")
     else:
         e.set_footer(text="White moves first. Type a move like e4 or Nf3.")
-    e.set_image(url="attachment://chess.png")
-    fill = getattr(game, "fill", None)
-    pics = {sq: mc.tile_image(emoji, 46) for sq, emoji in fill.items()} if fill else None
-    return e, _file(cr.board_png(game, flipped=not game.view_white, fill=pics), "chess.png")
+    if board is None:
+        board = skins.render(chess_skin(game), game, not game.view_white, chess_fill_pics(game))
+    data, ext = board
+    e.set_image(url=f"attachment://chess.{ext}")
+    return e, _file(data, f"chess.{ext}")
 
 
 class ChessFillView(GuardedView):
@@ -2399,8 +2592,9 @@ class ChessFillView(GuardedView):
         if not self.squares:
             self.button.disabled = True
             self.button.label = "All filled 🎉"
-        embed, file = chess_embed(self.game, self.game.fill_note)
-        await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
+        await interaction.response.defer()
+        embed, file = await chess_embed_async(self.game, self.game.fill_note)
+        await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
 
 
 class ChessBoardView(GuardedView):
@@ -2685,7 +2879,7 @@ async def post_chess(channel, game: "cg.ChessGame", note: str = "", interaction=
         game.fill_note = note + f"\nTap {emoji} to fill the empty squares with it!"
         note = game.fill_note
         fill_view = ChessFillView(game, emoji)
-    embed, file = chess_embed(game, note)
+    embed, file = await chess_embed_async(game, note)
     kwargs: dict = dict(embed=embed, file=file, allowed_mentions=discord.AllowedMentions.none())
     if fill_view is not None:
         kwargs["view"] = fill_view
@@ -3535,10 +3729,11 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
-    "delemoji", "give", "take", "make", "unmake", "backup",
+    "delemoji", "give", "take", "make", "unmake", "backup", "coown", "uncoown",
     "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update",
     "server", "servers",
 }
@@ -3732,6 +3927,9 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}chess bot [easy|medium|hard|expert]`: play against the bot (doesn't count in stats)\n"
         f"`{PREFIX}chess resign`, `{PREFIX}chess draw` (offer or accept), `{PREFIX}chess decline`, `{PREFIX}chess board` (show it again)\n"
         f"`{PREFIX}lb chess`: most wins. `/pocho chess`: the slash version"
+        "\n\n**Cosmetics**\n"
+        f"`{PREFIX}inv`: your cosmetics. `{PREFIX}equip chess galaxy` wears one, `{PREFIX}unequip chess` takes it off\n"
+        f"`{PREFIX}share galaxy @user`, `{PREFIX}unshare ...`, `{PREFIX}access galaxy`: owners and co-owners of a cosmetic"
     )
     return text
 
@@ -3764,6 +3962,8 @@ OWNER_HELP = (
     f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
     f"`{PREFIX}addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
     f"`{PREFIX}setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
+    f"`{PREFIX}coown galaxy @user`: make them a co-owner of a cosmetic (they can share it and take the share back). `{PREFIX}uncoown galaxy @user` demotes them to access only. `all` works instead of a name\n"
+    f"`{PREFIX}share galaxy @user`, `{PREFIX}unshare galaxy @user`: give or remove access (`{PREFIX}unshare` on a co-owner removes everything). `{PREFIX}access galaxy` lists who has it\n"
     f"`{PREFIX}backup`: back up the bans, roles, game history and ranked ratings to GitHub right now\n"
     f"`{PREFIX}commands`: the normal commands (for everyone)\n"
     f"`{PREFIX}oc` (same as `{PREFIX}owner commands`): DM you this list\n"
@@ -4134,6 +4334,10 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             return await say(f"❌ Did you mean `{PREFIX}owner commands`?")
         return await send_owner_help(message, args, say)
 
+    if command in ("coown", "uncoown"):
+        return await message.channel.send(
+            coown_command(message.author.id, rest, add=command == "coown"), allowed_mentions=NO_PINGS)
+
     if command == "bans":
         lines = []
         for uid in sorted(blocklist.blacklisted):
@@ -4363,8 +4567,29 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "move", "winemoji",
-    "disable", "enable", "timed", "server",
+    "disable", "enable", "timed", "server", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown",
 }
+
+
+COSMETIC_ARG_COMMANDS = {"equip", "unequip", "share", "unshare", "access", "coown", "uncoown"}
+
+
+def looks_like_cosmetic_args(rest: str) -> bool:
+    """Only mentions, a game, 'all' and cosmetic names: so ordinary chat isn't taken as a command."""
+    words = rest.split()
+    if not words or len(words) > 14:
+        return False
+    named = False
+    for w in words:
+        if USER_TOKEN.fullmatch(w):
+            continue
+        if w.lower() in cos.GAME_ALIASES or w.lower() in ("all", "everything"):
+            named = True
+            continue
+        if cos.find_item(w) is None:
+            return False
+        named = True
+    return named
 
 
 def match_noprefix(message) -> Optional[tuple[str, str]]:
@@ -4403,6 +4628,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "move" and not (rest and cg.looks_like_move(rest)):
         return None
+    if command in COSMETIC_ARG_COMMANDS and rest and not looks_like_cosmetic_args(rest):
+        return None   # "share the news" is just chat
     if command == "server" and rest and not re.fullmatch(r"\d{15,25}", rest):
         return None   # "server is down" is just chat
     if command == "timed" and not (rest and rest.lower().split()[0] == "chess" and len(rest.split()) <= 3):
@@ -4515,6 +4742,18 @@ async def handle_prefix(message: discord.Message) -> bool:
                 await reply_temp(message, error)
     elif command == "winemoji":
         await message.channel.send(winemoji_command(uid, rest))
+    elif command in ("inv", "inventory"):
+        await message.channel.send(embed=cos_inventory_embed(uid))
+    elif command in ("equip", "unequip", "share", "unshare", "access"):
+        if command == "equip":
+            reply = equip_command(uid, rest)
+        elif command == "unequip":
+            reply = unequip_command(uid, rest)
+        elif command in ("share", "unshare"):
+            reply = share_command(uid, rest, grant=command == "share")
+        else:
+            reply = access_command(uid, rest)
+        await message.channel.send(reply, allowed_mentions=NO_PINGS)
     elif command in ("whatsnew", "changelog"):
         await message.channel.send(embeds=whatsnew_embeds(whatsnew.ENTRIES[:1]))
     elif command == "chess":
