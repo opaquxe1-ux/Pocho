@@ -10,7 +10,7 @@ import math
 import random
 import threading
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 import chess_render as cr
 import chessgame as cg
@@ -31,15 +31,32 @@ THEMES = {
     "binary": dict(noise=((4, 22, 24), (16, 96, 84)), lift=(18, 52, 46), glow=((90, 255, 160), (60, 220, 255)),
                    white=((236, 255, 240), (8, 70, 40)), black=((6, 28, 34), (110, 245, 235)),
                    hl=(70, 255, 150), hl_edge=(150, 255, 190), label=(120, 240, 190), fx="rain"),
-    "tester": dict(noise=((5, 22, 50), (22, 76, 140)), lift=(14, 42, 74), glow=((150, 240, 255), (255, 170, 60)),
-                   white=((240, 252, 255), (10, 60, 110)), black=((12, 22, 44), (255, 184, 80)),
-                   hl=(70, 230, 140), hl_edge=(130, 255, 180), label=(130, 225, 255), fx="qa"),
+    "tester": dict(noise=((6, 10, 18), (16, 26, 40)), lift=(16, 22, 34), glow=((90, 255, 170), (255, 110, 200)),
+                   white=((226, 255, 238), (8, 56, 40)), black=((24, 10, 34), (255, 128, 214)),
+                   hl=(80, 200, 255), hl_edge=(130, 225, 255), label=(110, 200, 160), fx="console"),
 }
 
 _cache: "collections.OrderedDict" = collections.OrderedDict()
 _cache_lock = threading.Lock()
 CACHE_SIZE = 4                  # a Galaxy GIF is ~1 MB; keep the memory small on a free host
 _layers: dict = {}
+
+LOG_LH = 14
+LOG = [("PASS", "board.render() ok"), ("INFO", "engine.search depth=7"), ("PASS", "assert king_safe"),
+       ("WARN", "slow frame 38ms"), ("PASS", "move.validate"), ("FAIL", "null ref at line 42"),
+       ("INFO", "hash.lookup hit"), ("PASS", "clock.tick"), ("INFO", "net latency 31ms"),
+       ("PASS", "rules.check ok"), ("WARN", "retry 1 of 3"), ("PASS", "state saved")]
+LOG_PERIOD = len(LOG)
+LOG_COLORS = {"PASS": (90, 255, 160), "INFO": (110, 200, 255), "WARN": (255, 200, 90), "FAIL": (255, 100, 100)}
+
+
+def _mono(size: int):
+    for name in ("DejaVuSansMono-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return cr._font(size, True)
 
 
 def _noise_layer(seed: int):
@@ -139,14 +156,14 @@ def _skin_gif(skin: str, game, flipped: bool, fill) -> bytes:
     rain = [(8 + c * 16.5 + rain_rng.uniform(-3, 3), rain_rng.random(), rain_rng.choice((1, 1, 2)),
              [rain_rng.choice("01") for _ in range(5)]) for c in range(BOARD // 16)]
     bit_font = cr._font(13, True)
-    bug_rng = random.Random(21)
-    bugs = [(r, bug_rng.choice((-1, 1)), bug_rng.random(), bug_rng.uniform(0, 6.28)) for r in (0, 2, 3, 5, 6, 7)]
+    log_font = _mono(11)
+    tip_font = _mono(14)
     king = board.king(board.turn) if board.is_check() else None
+    tip_text = "> " + (before.san(last) if animate else last.uci()) + " PASS" if last is not None else ""
     frames = []
     n = FRAMES
     for i in range(n):
         t = i / n
-        beam_y = TOP - 40 + t * (BOARD + 230)          # the scanner's line (the qa skin)
         img = frame_bg.copy()
         img.paste(_background(t, skin), (LEFT, TOP))
         img = img.convert("RGBA")
@@ -161,37 +178,18 @@ def _skin_gif(skin: str, game, flipped: bool, fill) -> bytes:
                 if a > 0.85:
                     od.line((x - 4, y, x + 4, y), fill=(220, 230, 255, 150))
                     od.line((x, y - 4, x, y + 4), fill=(220, 230, 255, 150))
-        elif theme["fx"] == "qa":   # blueprint grid, bugs crawling along, and a scanner that checks every square
-            for gx in range(0, BOARD + 1, 16):
-                od.line((LEFT + gx, TOP, LEFT + gx, TOP + BOARD), fill=(120, 190, 255, 22))
-                od.line((LEFT, TOP + gx, LEFT + BOARD, TOP + gx), fill=(120, 190, 255, 22))
-            for sq in chess.SQUARES:
-                x, y = sq_xy(sq)
-                d_ = beam_y - (y + TILE / 2)
-                a_ = max(0.0, 1 - d_ / 150) if d_ > 0 else 0.0
-                if a_ > 0:
-                    od.line([(x + TILE - 19, y + 13), (x + TILE - 14, y + 19), (x + TILE - 6, y + 7)],
-                            fill=(90, 255, 150, int(235 * a_)), width=3)
-            for row, direction, off, phase in bugs:
-                bx = ((off + direction * t) % 1.0) * BOARD
-                by = row * TILE + TILE / 2
-                d_ = beam_y - (TOP + by)
-                if d_ < 0:
-                    col, sc, al = (140, 255, 150), 1.0, 235
-                elif d_ < 90:                                  # caught by the scanner: flashes red and shrinks
-                    col, sc, al = (255, 90, 80), 1 - d_ / 130, 255
-                else:
-                    col, sc, al = (255, 90, 80), 0.3, max(0, int(200 * (1 - (d_ - 90) / 100)))
-                al = int(al * min(1, bx / 30, (BOARD - bx) / 30))
-                if al > 8:
-                    cx, cy = LEFT + bx, TOP + by
-                    c = col + (al,)
-                    for i, ly in enumerate((-5, 0, 5)):
-                        sw = 3 * math.sin(t * 2 * math.pi * 6 + phase + i)
-                        for side in (-1, 1):
-                            od.line((cx + (i - 1) * 4 * sc, cy, cx + (i - 1) * 4 * sc + sw, cy + side * 8 * sc), fill=c, width=1)
-                    od.ellipse((cx - 9 * sc, cy - 5 * sc, cx + 7 * sc, cy + 5 * sc), fill=c)
-                    od.ellipse((cx + direction * 7 * sc - 3 * sc, cy - 3 * sc, cx + direction * 7 * sc + 3 * sc, cy + 3 * sc), fill=c)
+        elif theme["fx"] == "console":   # a debug console: scrolling log lines behind the pieces, CRT lines on top
+            shift = t * LOG_PERIOD * LOG_LH
+            for col_x, skip in ((LEFT + 6, 0), (LEFT + 262, 5)):
+                for idx in range(-1, BOARD // LOG_LH + 2):
+                    tag, msg_ = LOG[(idx + skip) % LOG_PERIOD]
+                    y = TOP + idx * LOG_LH - shift
+                    if y < TOP - 2 or y > TOP + BOARD - LOG_LH + 2:
+                        continue
+                    od.text((col_x, y), f"[{tag}]", font=log_font, fill=LOG_COLORS[tag] + (62,))
+                    od.text((col_x + 46, y), msg_, font=log_font, fill=(170, 200, 190, 42))
+            for ly in range(TOP, TOP + BOARD, 4):
+                od.line((LEFT, ly, LEFT + BOARD, ly), fill=(0, 0, 0, 34))
         else:   # "rain": columns of 0s and 1s falling, like a terminal
             for col, off, sp, bits in rain:
                 for row in range(5):
@@ -201,18 +199,21 @@ def _skin_gif(skin: str, game, flipped: bool, fill) -> bytes:
                     if TOP + 6 <= y <= TOP + BOARD - 6 and col < BOARD - 6:
                         od.text((LEFT + col, y), bits[row], font=bit_font, fill=(110, 255, 170, max(a, 20)), anchor="mm")
         pulse = (math.sin(t * 2 * math.pi * 2) + 1) / 2
+        tips: list = []
+        sliding_now = animate and i < SLIDE
         if last is not None:
             for sq in (last.from_square, last.to_square):
                 x, y = sq_xy(sq)
                 od.rectangle((x, y, x + TILE - 1, y + TILE - 1), fill=theme["hl"] + (int(55 + 80 * pulse),))
                 od.rectangle((x, y, x + TILE - 1, y + TILE - 1), outline=theme["hl_edge"] + (int(120 + 130 * pulse),), width=3)
-        if last is not None and theme["fx"] == "qa":
-            x, y = sq_xy(last.to_square)
-            od.ellipse((x + 3, y + 3, x + 25, y + 25), fill=(50, 200, 110, 200 + int(55 * pulse)), outline=(220, 255, 230, 255))
-            od.line([(x + 8, y + 14), (x + 13, y + 19), (x + 21, y + 8)], fill=(255, 255, 255, 255), width=3)
         if king is not None:
             x, y = sq_xy(king)
             od.ellipse((x + 4, y + 4, x + TILE - 5, y + TILE - 5), fill=(226, 60, 60, 150 + int(70 * pulse)))
+            if theme["fx"] == "console":
+                tips.append((king, "! CHECK", (255, 90, 90)))
+        if theme["fx"] == "console" and last is not None:
+            shown = tip_text if not sliding_now else tip_text[:max(1, int(len(tip_text) * (i + 1) / SLIDE))]
+            tips.append((last.to_square, shown + ("_" if (sliding_now or i % 2 == 0) else " "), (110, 255, 170)))
         if fill:
             for sq, pic in fill.items():
                 x, y = sq_xy(sq)
@@ -229,16 +230,16 @@ def _skin_gif(skin: str, game, flipped: bool, fill) -> bytes:
             img = Image.alpha_composite(img, _glyph_layer([], positions, font, skin, extra=[(pos, mover)]))
         else:
             img = Image.alpha_composite(img, final_layer)
-        if theme["fx"] == "qa":
-            band = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-            bd = ImageDraw.Draw(band)
-            for k in range(-54, 55, 3):
-                yy_ = beam_y + k
-                if TOP <= yy_ <= TOP + BOARD:
-                    bd.rectangle((LEFT, yy_, LEFT + BOARD, yy_ + 3), fill=(120, 255, 210, int(85 * (1 - abs(k) / 54) ** 2)))
-            if TOP <= beam_y <= TOP + BOARD:
-                bd.rectangle((LEFT, beam_y - 1, LEFT + BOARD, beam_y + 1), fill=(220, 255, 245, 235))
-            img = Image.alpha_composite(img, band)
+        if tips:
+            d = ImageDraw.Draw(img)
+            for sq, text, color in tips:
+                tw = int(d.textlength(text, font=tip_font)) + 12
+                x, y = sq_xy(sq)
+                bx = min(max(x + TILE // 2 - tw // 2, LEFT), LEFT + BOARD - tw)
+                by = y - 24 if y - 24 >= TOP else y + TILE + 2
+                d.rounded_rectangle((bx, by, bx + tw, by + 21), radius=4, fill=(4, 10, 14, 235),
+                                    outline=color + (200 + int(55 * pulse),), width=1)
+                d.text((bx + 6, by + 3), text, font=tip_font, fill=color)
         d = ImageDraw.Draw(img)
         for j in range(8):
             letter = "ABCDEFGH"[7 - j if flipped else j]

@@ -32,7 +32,7 @@ ITEMS = {
                "desc": "Animated terminal board: falling 0s and 1s and green glowing pieces."},
     # `badge`: everyone holding that role badge (P make @user tester) can use it, no sharing needed
     "tester": {"game": "chess", "name": "Tester", "default": False, "animated": True, "badge": "tester",
-               "desc": "Animated QA-scanner board: a beam ticks every square, bugs get caught, your last move gets a check. A thank-you to the testers."},
+               "desc": "Animated debug-console board: scrolling PASS/FAIL logs, a typed PASS tag on your last move. A thank-you to the testers."},
 }
 
 
