@@ -3878,10 +3878,8 @@ def debug_text() -> str:
         + (", ".join(f"{n} {'running' if not t.done() else 'STOPPED'}" for n, t in sorted(loop_tasks.items())) or "none yet"),
         f"Typed commands (Message Content Intent): {'on' if prefix_enabled else 'OFF, slash only'}",
         f"Backups: {'on' if backup.enabled else 'off'}",
-        f"Banned or blacklisted: {len(blocklist.blacklisted) + len(blocklist.active_bans())}   "
-        f"Ranked players: {len(ratings.data)}",
-        f"Turn timer: {TURN_SECONDS or 'off'}s   Pocho call: {POCHO_SECONDS}s   Python "
-        f"{sys.version.split()[0]}   discord.py {discord.__version__}",
+        f"Banned or blacklisted: {len(blocklist.blacklisted) + len(blocklist.active_bans())}",
+        f"Python {sys.version.split()[0]}   discord.py {discord.__version__}",
     ]
     if recent_errors:
         lines.append("Recent errors (newest last):")
