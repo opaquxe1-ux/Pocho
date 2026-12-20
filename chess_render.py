@@ -31,7 +31,8 @@ def _font(size: int, bold: bool = False):
     return ImageFont.load_default(size)
 
 
-def board_png(game: "cg.ChessGame", flipped: bool = False) -> bytes:
+def board_png(game: "cg.ChessGame", flipped: bool = False, fill=None) -> bytes:
+    """`fill` maps squares to small pictures (a winner's emoji) drawn on empty squares."""
     chess = cg.chess
     board = game.board
     w = LEFT + 8 * TILE + 8
@@ -54,6 +55,9 @@ def board_png(game: "cg.ChessGame", flipped: bool = False) -> bytes:
             d.rectangle((x, y, x + TILE - 1, y + TILE - 1), fill=color)
             if sq == king_in_check:
                 d.ellipse((x + 4, y + 4, x + TILE - 5, y + TILE - 5), fill=CHECK)
+            if fill and sq in fill:
+                pic = fill[sq]
+                img.paste(pic, (x + (TILE - pic.width) // 2, y + (TILE - pic.height) // 2), pic)
             piece = board.piece_at(sq)
             if piece is not None:
                 glyph = GLYPHS[piece.symbol().upper()]

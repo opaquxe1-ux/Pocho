@@ -14,6 +14,7 @@ Environment variables:
   RESTART_FILE   (optional) where a pending restart is remembered (default restart.json)
   MINES_FILE     (optional) Minesweeper stats (default mines.json)
   MINES_SETTINGS_FILE (optional) Minesweeper settings per player (default mines_settings.json)
+  WINEMOJI_FILE (optional) Each player's chosen victory emoji (default winemoji.json)
   CHESS_FILE / CHESS_STATS_FILE / CHESS_SETTINGS_FILE (optional) chess games in progress / stats / saved timed settings
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
@@ -92,6 +93,7 @@ MINES_SETTINGS_PATH = os.environ.get("MINES_SETTINGS_FILE", "mines_settings.json
 CHESS_PATH = os.environ.get("CHESS_FILE", "chess_games.json")
 CHESS_STATS_PATH = os.environ.get("CHESS_STATS_FILE", "chess_stats.json")
 CHESS_SETTINGS_PATH = os.environ.get("CHESS_SETTINGS_FILE", "chess_settings.json")
+WINEMOJI_PATH = os.environ.get("WINEMOJI_FILE", "winemoji.json")
 CHESS_IDLE_SECONDS = float(os.environ.get("CHESS_IDLE_MINUTES", "30")) * 60
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 updater = Updater(
@@ -100,7 +102,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -123,6 +125,7 @@ mine_settings = ms.MineSettings(MINES_SETTINGS_PATH)
 chess_store = cg.ChessStore(CHESS_PATH)
 chess_stats = cg.ChessStats(CHESS_STATS_PATH)
 chess_settings = cg.ChessSettings(CHESS_SETTINGS_PATH)
+win_emoji = mc.WinEmoji(WINEMOJI_PATH)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
 
@@ -1992,16 +1995,18 @@ async def mines_race_command(channel, uid: int, text: str, interaction=None) -> 
 
 
 class MineFillView(GuardedView):
-    """The winner's emoji button: every click fills one more blank tile of their board."""
+    """The winner's emoji button: each click fills one more blank tile on their board and on the opponent's."""
 
-    def __init__(self, game: MineGame, emoji: str):
+    def __init__(self, game: MineGame, emoji: str, rival: Optional[MineGame] = None):
         super().__init__(timeout=1800)
-        self.game, self.emoji = game, emoji
+        self.game, self.rival, self.emoji = game, rival, emoji
         self.cells = [c for c in mc.blank_cells(game.board) if c not in game.fill]
         random.shuffle(self.cells)
+        self.rcells = [c for c in mc.blank_cells(rival.board) if c not in rival.fill] if rival else []
+        random.shuffle(self.rcells)
         self.total = len(self.cells) + len(game.fill)
         self.button = discord.ui.Button(emoji=emoji, label=f"{len(game.fill)}/{self.total}", style=discord.ButtonStyle.success,
-                                        disabled=not self.cells)
+                                        disabled=not (self.cells or self.rcells))
         self.button.callback = self.click
         self.add_item(self.button)
 
@@ -2010,12 +2015,23 @@ class MineFillView(GuardedView):
             return await interaction.response.send_message("Only the winner can use this button.", ephemeral=True)
         if self.cells:
             self.game.fill[self.cells.pop()] = self.emoji
+        rival_changed = False
+        if self.rival is not None and self.rcells:
+            self.rival.fill[self.rcells.pop()] = self.emoji
+            rival_changed = True
         self.button.label = f"{len(self.game.fill)}/{self.total}"
-        if not self.cells:
+        if not self.cells and not self.rcells:
             self.button.disabled = True
-            self.button.label = f"All {self.total} filled 🎉"
+            self.button.label = f"All filled 🎉"
         embed, file = mines_view(self.game, self.game.final_note, self.game.final)
         await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
+        if rival_changed and self.rival.msg_id and bot_client is not None:
+            try:
+                e2, f2 = mines_view(self.rival, self.rival.final_note, self.rival.final)
+                await bot_client.get_partial_messageable(self.rival.msg_channel).get_partial_message(self.rival.msg_id).edit(
+                    embed=e2, attachments=[f2])
+            except (discord.HTTPException, AttributeError):
+                pass
 
 
 async def race_finish(channel, game: MineGame, final: str, extra: str, interaction=None) -> None:
@@ -2051,13 +2067,45 @@ async def race_finish(channel, game: MineGame, final: str, extra: str, interacti
         g.final, g.final_note = fin, note
         view = None
         if g.uid == winner:
-            emoji = mc.pick_emoji()
-            if mc.blank_cells(g.board):
+            emoji = win_emoji.get(g.uid, "ms") or mc.pick_emoji()
+            other = rg if g is game else game
+            if mc.blank_cells(g.board) or (other is not None and mc.blank_cells(other.board)):
                 await asyncio.to_thread(mc.load_emoji, emoji)   # may fetch the picture once; never blocks the bot
-                view = MineFillView(g, emoji)
-                g.final_note = note + f"\nTap {emoji} to fill your blank tiles with it!"
+                view = MineFillView(g, emoji, other)
+                g.final_note = note + f"\nTap {emoji} to fill both boards with it!"
                 note = g.final_note
         await post_mines(channel, g, note, fin, inter_, view=view, content=f"<@{g.uid}>")
+
+
+def winemoji_text(uid: int) -> str:
+    def show(game):
+        return win_emoji.get(uid, game) or "random"
+    return (f"🎉 Your victory emoji: Minesweeper {show('ms')}, chess {show('chess')}\n"
+            f"Change it: `{PREFIX}winemoji 🦊` (both games), `{PREFIX}winemoji ms 🦊`, `{PREFIX}winemoji chess 🦊`. "
+            f"`{PREFIX}winemoji random` goes back to a random one.")
+
+
+def winemoji_command(uid: int, text: str) -> str:
+    """`P winemoji [ms|chess] <emoji|random>`: pick the emoji you fill the boards with after a win."""
+    words = text.split()
+    if not words:
+        return winemoji_text(uid)
+    games = list(mc.WinEmoji.GAMES)
+    if words[0].lower() in ("ms", "mines", "minesweeper"):
+        games, words = ["ms"], words[1:]
+    elif words[0].lower() == "chess":
+        games, words = ["chess"], words[1:]
+    if len(words) != 1:
+        return f"❌ Try `{PREFIX}winemoji 🦊` or `{PREFIX}winemoji chess random`."
+    if words[0].lower() in ("random", "reset", "none"):
+        emoji = None
+    else:
+        emoji = mc.clean_emoji(words[0])
+        if emoji is None:
+            return "❌ Pick one normal emoji (no flags, numbers or custom server emojis), like 🦊 or 🚀."
+    for g in games:
+        win_emoji.set(uid, g, emoji)
+    return "✅ Done.\n" + winemoji_text(uid)
 
 
 def mines_best_text(level: str) -> str:
@@ -2318,7 +2366,37 @@ def chess_embed(game: "cg.ChessGame", note: str = "") -> tuple[discord.Embed, di
     else:
         e.set_footer(text="White moves first. Type a move like e4 or Nf3.")
     e.set_image(url="attachment://chess.png")
-    return e, _file(cr.board_png(game, flipped=not game.view_white), "chess.png")
+    fill = getattr(game, "fill", None)
+    pics = {sq: mc.tile_image(emoji, 46) for sq, emoji in fill.items()} if fill else None
+    return e, _file(cr.board_png(game, flipped=not game.view_white, fill=pics), "chess.png")
+
+
+class ChessFillView(GuardedView):
+    """The winner's emoji button: each click fills one more empty square with it."""
+
+    def __init__(self, game: "cg.ChessGame", emoji: str):
+        super().__init__(timeout=1800)
+        self.game, self.emoji = game, emoji
+        game.fill = getattr(game, "fill", {})
+        self.squares = [sq for sq in mc.empty_squares(game.board) if sq not in game.fill]
+        random.shuffle(self.squares)
+        self.total = len(self.squares) + len(game.fill)
+        self.button = discord.ui.Button(emoji=emoji, label=f"{len(game.fill)}/{self.total}", style=discord.ButtonStyle.success,
+                                        disabled=not self.squares)
+        self.button.callback = self.click
+        self.add_item(self.button)
+
+    async def click(self, interaction: discord.Interaction):
+        if interaction.user.id != self.game.winner:
+            return await interaction.response.send_message("Only the winner can use this button.", ephemeral=True)
+        if self.squares:
+            self.game.fill[self.squares.pop()] = self.emoji
+        self.button.label = f"{len(self.game.fill)}/{self.total}"
+        if not self.squares:
+            self.button.disabled = True
+            self.button.label = "All filled 🎉"
+        embed, file = chess_embed(self.game, self.game.fill_note)
+        await interaction.response.edit_message(embed=embed, attachments=[file], view=self)
 
 
 class ChessBoardView(GuardedView):
@@ -2596,8 +2674,17 @@ def chess_draw_action(uid: int) -> tuple[Optional[str], Optional["cg.ChessGame"]
 
 async def post_chess(channel, game: "cg.ChessGame", note: str = "", interaction=None) -> None:
     """Show the board at the bottom of the channel (pinging whoever is to move) and drop the old picture."""
+    fill_view = None
+    if game.over and game.result != "draw" and game.winner is not None and not ca.is_bot(game.winner):
+        emoji = win_emoji.get(game.winner, "chess") or mc.pick_emoji()
+        await asyncio.to_thread(mc.load_emoji, emoji)   # may fetch the picture once; never blocks the bot
+        game.fill_note = note + f"\nTap {emoji} to fill the empty squares with it!"
+        note = game.fill_note
+        fill_view = ChessFillView(game, emoji)
     embed, file = chess_embed(game, note)
     kwargs: dict = dict(embed=embed, file=file, allowed_mentions=discord.AllowedMentions.none())
+    if fill_view is not None:
+        kwargs["view"] = fill_view
     if not game.over:
         kwargs["view"] = ChessBoardView(game)
         if not ca.is_bot(game.to_move):
@@ -3424,7 +3511,7 @@ def match_command(message_or_text, guild_id) -> Optional[tuple[str, str]]:
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
-    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled",
+    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -3608,6 +3695,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}ms settings`: turn chording and chord flagging on or off\n"
         f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same as typing tiles\n"
         f"`{PREFIX}ms quit`: give up and see the mines\n"
+        f"`{PREFIX}winemoji 🦊`: pick the emoji you fill the boards with after winning a Minesweeper race or a chess game (`{PREFIX}winemoji ms 🦊` or `chess` for one game, `random` to reset)\n"
         f"`{PREFIX}ms comp @user [easy|medium|hard]`: race a friend, each on your own board; first to clear wins, a mine loses (leave out the user for an open race)\n"
         f"`{PREFIX}lb mines`: fastest times (`{PREFIX}lb mines hard` for another level), `{PREFIX}lb mines wins`: most wins\n"
         "`/pocho mines`: the slash version"
@@ -4251,7 +4339,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
-    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "move",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "move", "winemoji",
     "disable", "enable", "timed", "server",
 }
 
@@ -4402,6 +4490,8 @@ async def handle_prefix(message: discord.Message) -> bool:
                 error = await chess_command(message.channel, uid, " ".join(tail[:1] + ["timed"] + tail[1:]))
             if error:
                 await reply_temp(message, error)
+    elif command == "winemoji":
+        await message.channel.send(winemoji_command(uid, rest))
     elif command in ("whatsnew", "changelog"):
         await message.channel.send(embeds=whatsnew_embeds(whatsnew.ENTRIES[:1]))
     elif command == "chess":

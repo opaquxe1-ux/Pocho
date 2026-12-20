@@ -4,7 +4,11 @@ The emoji is drawn from the host's colour-emoji font when there is one, otherwis
 fetched once (and kept in memory), otherwise a simple drawn smiley stands in.
 """
 import io
+import json
+import os
 import random
+import tempfile
+import unicodedata
 import urllib.request
 from typing import Optional
 
@@ -84,3 +88,54 @@ def tile_image(emoji: str, size: int) -> Image.Image:
 def blank_cells(board) -> list:
     """Opened tiles with no number: the ones the winner's emoji can fill."""
     return sorted(cell for cell in board.revealed if board.count(*cell) == 0)
+
+
+def clean_emoji(text: str) -> Optional[str]:
+    """One plain emoji (no flags, digits, keycaps or joined sequences), or None."""
+    text = (text or "").strip().replace("\ufe0f", "")
+    if len(text) != 1:
+        return None
+    o = ord(text)
+    if o < 0x80 or 0x1F1E6 <= o <= 0x1F1FF or unicodedata.category(text) != "So":
+        return None
+    return text
+
+
+class WinEmoji:
+    """Each player's chosen victory emoji, per game ('ms' and 'chess'). Nothing saved means a random one."""
+
+    GAMES = ("ms", "chess")
+
+    def __init__(self, path: str):
+        self.path = path
+        self.data: dict = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                self.data = json.load(f)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as err:
+            print(f"Couldn't read {path}: {err}. Starting empty.")
+
+    def get(self, uid: int, game: str) -> Optional[str]:
+        return self.data.get(str(int(uid)), {}).get(game)
+
+    def set(self, uid: int, game: str, emoji: Optional[str]) -> None:
+        mine = self.data.setdefault(str(int(uid)), {})
+        if emoji is None:
+            mine.pop(game, None)
+        else:
+            mine[game] = emoji
+        directory = os.path.dirname(os.path.abspath(self.path))
+        try:
+            fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        except OSError as err:
+            print(f"Couldn't save {self.path}: {err}")
+
+
+def empty_squares(board) -> list:
+    """Chess squares with no piece on them (what a winner's emoji fills)."""
+    return [sq for sq in range(64) if board.piece_at(sq) is None]
