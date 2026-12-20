@@ -2211,10 +2211,7 @@ def unequip_command(uid: int, rest: str) -> str:
     return f"✅ Back to the normal {cos.GAMES[game][1]} look." if had else f"You weren't wearing anything in {cos.GAMES[game][1]}."
 
 
-def owned_command(uid: int, rest: str) -> str:
-    """P owned: your own cosmetics, with (co) next to the ones you co-own."""
-    if rest.strip():
-        return f"❌ `{PREFIX}owned` only shows your own cosmetics. Send it on its own."
+def owned_lines(uid: int) -> str:
     suffix = {"owner": " (owner)", "coowner": " (co)", "access": ""}
     lines = []
     for game, (emoji, name) in cos.GAMES.items():
@@ -2223,7 +2220,26 @@ def owned_command(uid: int, rest: str) -> str:
                 continue
             worn = " ✅ wearing" if cosmetic_store.equipped(uid, game) == item else ""
             lines.append(f"{emoji} {cos.ITEMS[item]['name']}{suffix[cosmetic_store.role(uid, item)]}{worn}")
-    return "**Your cosmetics**\n" + ("\n".join(lines) if lines else "You don't own any cosmetics yet.")
+    return "\n".join(lines)
+
+
+def owned_command(uid: int, rest: str) -> str:
+    """P owned: your own cosmetics, with (co) next to the ones you co-own. The bot owner can add names (P owned @user)
+    to see theirs."""
+    if not rest.strip():
+        return "**Your cosmetics**\n" + (owned_lines(uid) or "You don't own any cosmetics yet.")
+    if uid != OWNER_ID:
+        return f"❌ `{PREFIX}owned` only shows your own cosmetics. Send it on its own."
+    users = []
+    for token in rest.split():
+        m = USER_TOKEN.fullmatch(token)
+        if m is None:
+            return f"❌ Try `{PREFIX}owned @user @user2`."
+        users.append(int(m.group(1) or m.group(2)))
+    users = list(dict.fromkeys(users))
+    if len(users) > 10:
+        return "❌ Up to 10 people at a time."
+    return "\n\n".join(f"**<@{u}>**\n" + (owned_lines(u) or "Doesn't own any cosmetics yet.") for u in users)
 
 
 def share_command(uid: int, rest: str, grant: bool) -> str:
@@ -3986,6 +4002,7 @@ OWNER_HELP = (
     f"`{PREFIX}setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
     f"`{PREFIX}coown galaxy @user`: make them a co-owner of a cosmetic (they can share it and take the share back). `{PREFIX}uncoown galaxy @user` demotes them to access only. `all` works instead of a name\n"
     f"`{PREFIX}share galaxy @user`, `{PREFIX}unshare galaxy @user`: give or remove access (`{PREFIX}unshare` on a co-owner removes everything). `{PREFIX}access galaxy` lists who has it\n"
+    f"`{PREFIX}owned @user`: see what cosmetics someone owns (several names work)\n"
     f"`{PREFIX}backup`: back up the bans, roles, game history and ranked ratings to GitHub right now\n"
     f"`{PREFIX}commands`: the normal commands (for everyone)\n"
     f"`{PREFIX}oc` (same as `{PREFIX}owner commands`): DM you this list\n"
@@ -4589,7 +4606,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "move", "winemoji",
-    "disable", "enable", "timed", "server", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown",
+    "disable", "enable", "timed", "server", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned",
 }
 
 
@@ -4650,6 +4667,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "move" and not (rest and cg.looks_like_move(rest)):
         return None
+    if command == "owned" and rest and not all(USER_TOKEN.fullmatch(w) for w in rest.split()):
+        return None   # "owned that game" is just chat
     if command in COSMETIC_ARG_COMMANDS and rest and not looks_like_cosmetic_args(rest):
         return None   # "share the news" is just chat
     if command == "server" and rest and not re.fullmatch(r"\d{15,25}", rest):
