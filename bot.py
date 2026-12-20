@@ -45,6 +45,7 @@ from updater import UpdateError, Updater
 import minesweeper as ms
 import chessgame as cg
 import chess_render as cr
+import chess_ai as ca
 from mines_render import board_png
 from history import GameHistory
 from persist import ActiveStore
@@ -1894,7 +1895,9 @@ async def mines_bare(message: discord.Message) -> bool:
 # ---------------------------------------------------------------- Chess
 chess_games: dict[int, "cg.ChessGame"] = {}   # user id -> game (both players point at the same game)
 for _g in chess_store.load():
-    chess_games[_g.white] = chess_games[_g.black] = _g
+    for _u in _g.players:
+        if not ca.is_bot(_u):
+            chess_games[_u] = _g
 
 
 def chess_unique() -> list:
@@ -1903,6 +1906,15 @@ def chess_unique() -> list:
 
 def chess_save() -> None:
     chess_store.save(chess_unique())
+
+
+def who(uid: int) -> str:
+    """A player as shown in chess messages: a mention, or the bot's name."""
+    return ca.bot_name(uid) if ca.is_bot(uid) else f"<@{uid}>"
+
+
+def chess_humans(game: "cg.ChessGame") -> list[int]:
+    return [u for u in game.players if not ca.is_bot(u)]
 
 
 def chess_name(game: "cg.ChessGame", uid: int) -> str:
@@ -1916,17 +1928,18 @@ def chess_result_text(game: "cg.ChessGame") -> str:
     loser = game.opponent(winner)
     side = chess_name(game, winner)
     if game.reason == "checkmate":
-        return f"Checkmate! **{side}** (<@{winner}>) wins."
+        return f"Checkmate! **{side}** ({who(winner)}) wins."
     if game.reason == "resignation":
-        return f"<@{loser}> resigned. **{side}** (<@{winner}>) wins."
-    return f"<@{loser}> lost by {game.reason}. **{side}** (<@{winner}>) wins."
+        return f"{who(loser)} resigned. **{side}** ({who(winner)}) wins."
+    return f"{who(loser)} lost by {game.reason}. **{side}** ({who(winner)}) wins."
 
 
 def chess_finish(game: "cg.ChessGame") -> None:
     for uid in game.players:
         if chess_games.get(uid) is game:
             chess_games.pop(uid, None)
-    chess_stats.record(game.white, game.black, game.result)
+    if not any(ca.is_bot(u) for u in game.players):   # games against the bot never count in stats
+        chess_stats.record(game.white, game.black, game.result)
     chess_save()
 
 
@@ -1937,11 +1950,12 @@ def chess_new(a: int, b: int, channel_id: int) -> tuple[Optional[str], Optional[
         return "❌ You can't play yourself.", None
     for uid in (a, b):
         if uid in chess_games:
-            who = "You're" if uid == a else f"<@{uid}> is"
-            return f"❌ {who} already in a chess game.", None
+            name = "You're" if uid == a else f"<@{uid}> is"
+            return f"❌ {name} already in a chess game.", None
     white, black = (a, b) if random.random() < 0.5 else (b, a)
     game = cg.ChessGame(white, black, channel_id)
-    chess_games[white] = chess_games[black] = game
+    for uid in chess_humans(game):
+        chess_games[uid] = game
     chess_save()
     return None, game
 
@@ -1953,14 +1967,14 @@ def chess_embed(game: "cg.ChessGame", note: str = "") -> tuple[discord.Embed, di
     else:
         color = discord.Color.blurple()
         title = "♟️ Chess" + (" (check!)" if game.in_check else "")
-    lines = [f"⬜ <@{game.white}> vs ⬛ <@{game.black}>"]
+    lines = [f"⬜ {who(game.white)} vs ⬛ {who(game.black)}"]
     if note:
         lines.append(note)
     if game.draw_offer is not None and not game.over:
-        lines.append(f"🤝 <@{game.draw_offer}> offered a draw. {PREFIX}chess draw accepts, or just keep playing to decline.")
+        lines.append(f"🤝 {who(game.draw_offer)} offered a draw. {PREFIX}chess draw accepts, or just keep playing to decline.")
     e = discord.Embed(title=title, description="\n".join(lines), color=color)
     if not game.over:
-        e.add_field(name="To move", value=f"{chess_name(game, game.to_move)} (<@{game.to_move}>)", inline=True)
+        e.add_field(name="To move", value=f"{chess_name(game, game.to_move)} ({who(game.to_move)})", inline=True)
         e.add_field(name="Move", value=str(game.board.fullmove_number), inline=True)
     if game.moves:
         e.add_field(name="Moves", value=game.move_list() or "-", inline=False)
@@ -2078,7 +2092,7 @@ def chess_move_action(uid: int, text: str) -> tuple[Optional[str], Optional["cg.
         shown = game.move(uid, text)
     except cg.ChessError as err:
         return f"❌ {err}", None, ""
-    note = f"<@{uid}> played **{shown}**."
+    note = f"{who(uid)} played **{shown}**."
     if game.over:
         note += "\n" + chess_result_text(game)
         chess_finish(game)
@@ -2104,6 +2118,8 @@ def chess_draw_action(uid: int) -> tuple[Optional[str], Optional["cg.ChessGame"]
     game = chess_games.get(uid)
     if game is None:
         return "You have no chess game running.", None, ""
+    if ca.is_bot(game.opponent(uid)):
+        return "🤖 The bot doesn't accept draws. Keep playing, or resign.", None, ""
     try:
         kind = game.offer_draw(uid)
     except cg.ChessError as err:
@@ -2121,11 +2137,14 @@ async def post_chess(channel, game: "cg.ChessGame", note: str = "", interaction=
     embed, file = chess_embed(game, note)
     kwargs: dict = dict(embed=embed, file=file, allowed_mentions=discord.AllowedMentions.none())
     if not game.over:
-        kwargs["content"] = f"<@{game.to_move}>"
         kwargs["view"] = ChessBoardView(game)
-        kwargs["allowed_mentions"] = discord.AllowedMentions(users=[discord.Object(game.to_move)])
+        if not ca.is_bot(game.to_move):
+            kwargs["content"] = f"<@{game.to_move}>"
+            kwargs["allowed_mentions"] = discord.AllowedMentions(users=[discord.Object(game.to_move)])
     old_channel, old_id = game.msg_channel, game.msg_id
-    if interaction is not None:
+    if interaction is not None and interaction.response.is_done() is True:
+        sent = await interaction.followup.send(wait=True, **kwargs)
+    elif interaction is not None:
         await interaction.response.send_message(**kwargs)
         sent = await interaction.original_response()
     else:
@@ -2225,6 +2244,8 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
         else:
             await channel.send(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
         return None
+    if word in ("bot", "ai", "computer", "cpu"):
+        return await chess_start_bot(channel, uid, extra.strip().split(" ")[0] if extra.strip() else "", interaction)
     target = None
     if word:
         target = parse_user(word)
@@ -2233,11 +2254,53 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
     return await chess_challenge(channel, uid, target, interaction)
 
 
+async def chess_bot_move(game: "cg.ChessGame") -> str:
+    """Let the bot play its move (searching in a thread so the bot stays responsive). Returns a note."""
+    bot_id = game.to_move
+    level = ca.BOT_IDS[bot_id]
+    move = await asyncio.to_thread(ca.choose_move, game.board, level)
+    shown = game.move(bot_id, move.uci())
+    note = f"{ca.bot_name(bot_id)} played **{shown}**."
+    if game.over:
+        note += "\n" + chess_result_text(game)
+        chess_finish(game)
+    else:
+        chess_save()
+    return note
+
+
 async def chess_play(channel, uid: int, text: str, interaction=None) -> Optional[str]:
     error, game, note = chess_move_action(uid, text)
     if error:
         return error
     game.channel_id = channel.id
+    if not game.over and ca.is_bot(game.to_move):
+        if interaction is not None:
+            await interaction.response.defer()
+        try:
+            note += "\n" + await chess_bot_move(game)
+        except Exception as err:
+            note_error("chess bot", err)
+            note += "\n⚠️ The bot hit a problem; it will try again shortly."
+    await post_chess(channel, game, note, interaction)
+    return None
+
+
+async def chess_start_bot(channel, uid: int, level: str, interaction=None) -> Optional[str]:
+    level = level.lower() or "medium"
+    if level not in ca.LEVEL_ID:
+        return f"❌ Pick a level: easy, medium or hard. Example: `{PREFIX}chess bot hard`."
+    error, game = chess_new(uid, ca.LEVEL_ID[level], channel.id)
+    if error:
+        return error
+    note = f"Game on! You play {chess_name(game, uid)} against {ca.bot_name(ca.LEVEL_ID[level])}. Games against the bot don't count in stats."
+    if ca.is_bot(game.to_move):
+        if interaction is not None:
+            await interaction.response.defer()
+        try:
+            note += "\n" + await chess_bot_move(game)
+        except Exception as err:
+            note_error("chess bot", err)
     await post_chess(channel, game, note, interaction)
     return None
 
@@ -2270,6 +2333,11 @@ async def chess_loop() -> None:
         await asyncio.sleep(300)
         try:
             for game in chess_unique():
+                if not game.over and ca.is_bot(game.to_move):   # e.g. the bot restarted while it was the bot's turn
+                    channel = bot_client.get_channel(game.channel_id) if bot_client is not None else None
+                    if channel is not None:
+                        await post_chess(channel, game, await chess_bot_move(game))
+                    continue
                 if game.forfeit_idle(CHESS_IDLE_SECONDS):
                     note = chess_result_text(game)
                     chess_finish(game)
@@ -2680,15 +2748,20 @@ async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Option
 
 
 @pocho.command(name="chess", description="Chess: challenge someone, move, resign or offer a draw")
-@app_commands.describe(action="What to do", opponent="Who to challenge (leave empty for an open game)", move="Your move, like e4 or Nf3")
+@app_commands.describe(action="What to do", opponent="Who to challenge (leave empty for an open game)", move="Your move, like e4 or Nf3", level="Bot strength (when playing the bot)")
 @app_commands.choices(action=[
-    app_commands.Choice(name="challenge", value="challenge"), app_commands.Choice(name="move", value="move"),
+    app_commands.Choice(name="challenge", value="challenge"), app_commands.Choice(name="play the bot", value="bot"),
+    app_commands.Choice(name="move", value="move"),
     app_commands.Choice(name="resign", value="resign"), app_commands.Choice(name="draw", value="draw"),
     app_commands.Choice(name="show board", value="board"), app_commands.Choice(name="leaderboard", value="top"),
 ])
-async def chess_cmd(interaction: discord.Interaction, action: str, opponent: Optional[discord.User] = None, move: Optional[str] = None):
+@app_commands.choices(level=[app_commands.Choice(name=n, value=n) for n in ("easy", "medium", "hard")])
+async def chess_cmd(interaction: discord.Interaction, action: str, opponent: Optional[discord.User] = None,
+                    move: Optional[str] = None, level: Optional[str] = None):
     uid = interaction.user.id
-    if action == "move":
+    if action == "bot":
+        error = await chess_start_bot(interaction.channel, uid, level or "", interaction)
+    elif action == "move":
         error = await chess_play(interaction.channel, uid, move or "", interaction)
     elif action == "challenge":
         error = await chess_challenge(interaction.channel, uid, opponent.id if opponent else None, interaction)
@@ -3009,6 +3082,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}chess @user`: challenge someone (or `{PREFIX}chess` for an open game anyone can accept)\n"
         "Then type your move on your turn: `e4`, `Nf3`, `exd5`, `O-O`, `e8=Q` (or `e2e4`). "
         f"`{PREFIX}move e4` works too\n"
+        f"`{PREFIX}chess bot [easy|medium|hard]`: play against the bot (doesn't count in stats)\n"
         f"`{PREFIX}chess resign`, `{PREFIX}chess draw` (offer or accept), `{PREFIX}chess decline`, `{PREFIX}chess board` (show it again)\n"
         f"`{PREFIX}lb chess`: most wins. `/pocho chess`: the slash version"
     )
@@ -3287,7 +3361,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             state = f"{len(s.game.players)} playing" if s.game else f"lobby, {len(s.players)} joined"
             lines.append(f"`{s.channel_id}` {s.where or 'unknown'}: {state}")
         for g in chess_unique():
-            lines.append(f"`{g.channel_id}` chess: <@{g.white}> vs <@{g.black}>, move {g.board.fullmove_number}")
+            lines.append(f"`{g.channel_id}` chess: {who(g.white)} vs {who(g.black)}, move {g.board.fullmove_number}")
         if not lines:
             return await say("No games or lobbies are running.")
         return await send_info(message, short_list(lines), "Games and lobbies")
@@ -3529,6 +3603,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     if command == "chess" and rest and not (
         USER_TOKEN.fullmatch(rest.split()[0])
         or rest.lower() in ("resign", "draw", "accept", "decline", "board", "show", "top", "lb")
+        or (rest.lower().split()[0] in ("bot", "ai") and len(rest.split()) <= 2)
     ):
         return None
     return command, rest
