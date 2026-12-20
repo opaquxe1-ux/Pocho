@@ -14,7 +14,7 @@ Environment variables:
   RESTART_FILE   (optional) where a pending restart is remembered (default restart.json)
   MINES_FILE     (optional) Minesweeper stats (default mines.json)
   MINES_SETTINGS_FILE (optional) Minesweeper settings per player (default mines_settings.json)
-  CHESS_FILE / CHESS_STATS_FILE (optional) chess games in progress / chess stats
+  CHESS_FILE / CHESS_STATS_FILE / CHESS_SETTINGS_FILE (optional) chess games in progress / stats / saved timed settings
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
@@ -90,6 +90,7 @@ MINES_PATH = os.environ.get("MINES_FILE", "mines.json")
 MINES_SETTINGS_PATH = os.environ.get("MINES_SETTINGS_FILE", "mines_settings.json")
 CHESS_PATH = os.environ.get("CHESS_FILE", "chess_games.json")
 CHESS_STATS_PATH = os.environ.get("CHESS_STATS_FILE", "chess_stats.json")
+CHESS_SETTINGS_PATH = os.environ.get("CHESS_SETTINGS_FILE", "chess_settings.json")
 CHESS_IDLE_SECONDS = float(os.environ.get("CHESS_IDLE_MINUTES", "30")) * 60
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 updater = Updater(
@@ -98,7 +99,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -120,6 +121,7 @@ mine_stats = ms.MineStats(MINES_PATH)
 mine_settings = ms.MineSettings(MINES_SETTINGS_PATH)
 chess_store = cg.ChessStore(CHESS_PATH)
 chess_stats = cg.ChessStats(CHESS_STATS_PATH)
+chess_settings = cg.ChessSettings(CHESS_SETTINGS_PATH)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
 
@@ -2149,6 +2151,84 @@ class ChessDrawView(GuardedView):
         await interaction.response.edit_message(content="Draw declined. Play on!", view=None)
 
 
+def chess_settings_embed(uid: int, note: str = "") -> discord.Embed:
+    c = chess_settings.get(uid)
+    e = discord.Embed(
+        title="⏱ Your timed chess settings",
+        description=(note + "\n\n" if note else "")
+        + f"Start a timed game with `{PREFIX}timed chess @user` (or `{PREFIX}chess @user timed`). "
+          "A move made faster than the **seconds** earns the **increment**. Set either to 0 for no bonus.",
+        color=discord.Color.blurple(),
+    )
+    e.add_field(name="Minutes", value=f"{c['minutes']}\nper player for the whole game", inline=True)
+    e.add_field(name="Seconds", value=f"{c['window']}\nmove faster than this earns the bonus", inline=True)
+    e.add_field(name="Increment", value=f"{c['increment']}\nbonus seconds", inline=True)
+    e.set_footer(text="You can change these any time you're not in a game.")
+    return e
+
+
+class ChessSettingsModal(discord.ui.Modal, title="Timed chess settings"):
+    minutes = discord.ui.TextInput(label="Minutes per player (1 or more)", max_length=3, required=True)
+    window = discord.ui.TextInput(label="Seconds: a move faster than this earns the bonus", max_length=3, required=True)
+    increment = discord.ui.TextInput(label="Increment: bonus seconds (0 = none)", max_length=3, required=True)
+
+    def __init__(self, uid: int):
+        super().__init__()
+        self.uid = uid
+        c = chess_settings.get(uid)
+        self.minutes.default, self.window.default, self.increment.default = str(c["minutes"]), str(c["window"]), str(c["increment"])
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if self.uid in chess_games:
+            return await interaction.response.send_message("❌ Finish your chess game before changing these.", ephemeral=True)
+        try:
+            chess_settings.set(self.uid, int(str(self.minutes)), int(str(self.window)), int(str(self.increment)))
+        except ValueError:
+            return await interaction.response.send_message("❌ Use whole numbers only.", ephemeral=True)
+        except cg.ChessError as err:
+            return await interaction.response.send_message(f"❌ {err}", ephemeral=True)
+        await interaction.response.edit_message(embed=chess_settings_embed(self.uid, "✅ Saved."), view=ChessSettingsView(self.uid))
+
+
+class ChessSettingsView(GuardedView):
+    def __init__(self, uid: int):
+        super().__init__(timeout=300)
+        self.uid = uid
+
+    def _ok(self, interaction: discord.Interaction) -> Optional[str]:
+        if interaction.user.id != self.uid:
+            return "These are someone else's settings. Use the command to see yours."
+        if self.uid in chess_games:
+            return "❌ Finish your chess game before changing these."
+        return None
+
+    @discord.ui.button(label="Change", style=discord.ButtonStyle.primary)
+    async def change(self, interaction: discord.Interaction, button: discord.ui.Button):
+        problem = self._ok(interaction)
+        if problem:
+            return await interaction.response.send_message(problem, ephemeral=True)
+        await interaction.response.send_modal(ChessSettingsModal(self.uid))
+
+    @discord.ui.button(label="Reset", style=discord.ButtonStyle.secondary)
+    async def reset(self, interaction: discord.Interaction, button: discord.ui.Button):
+        problem = self._ok(interaction)
+        if problem:
+            return await interaction.response.send_message(problem, ephemeral=True)
+        chess_settings.reset(self.uid)
+        await interaction.response.edit_message(embed=chess_settings_embed(self.uid, "✅ Back to the defaults."), view=ChessSettingsView(self.uid))
+
+
+async def chess_show_settings(channel, uid: int, interaction=None) -> Optional[str]:
+    if uid in chess_games:
+        return "❌ Finish your chess game before changing your timed settings."
+    embed, view = chess_settings_embed(uid), ChessSettingsView(uid)
+    if interaction is not None:
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+    else:
+        await channel.send(embed=embed, view=view)
+    return None
+
+
 def chess_challenge_text(challenger: int, target: Optional[int], clock: Optional[dict]) -> str:
     if target is not None:
         text = f"♟️ <@{challenger}> challenges <@{target}> to chess! Colors are picked at random."
@@ -2395,6 +2475,8 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
     if word in ("bot", "ai", "computer", "cpu"):
         return await chess_start_bot(channel, uid, extra.strip().split(" ")[0] if extra.strip() else "", interaction)
     tokens = arg.split()
+    if [t.lower() for t in tokens] in (["timed", "settings"], ["settings"]):
+        return await chess_show_settings(channel, uid, interaction)
     target = None
     if tokens and tokens[0].lower() != "timed":
         target = parse_user(tokens[0])
@@ -2407,7 +2489,7 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
             return f"❌ For a timed game: `{PREFIX}chess @user timed 15 30 15` (minutes, seconds, increment)."
         nums = [int(t) for t in tokens[1:4]]
         try:
-            clock = cg.make_clock(*(nums + [0] * (3 - len(nums)))) if nums else cg.make_clock(15, 30, 15)
+            clock = cg.make_clock(*(nums + [0] * (3 - len(nums)))) if nums else chess_settings.get(uid)
         except cg.ChessError as err:
             return f"❌ {err}"
     return await chess_challenge(channel, uid, target, interaction, clock)
@@ -2915,6 +2997,8 @@ async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Option
                    increment="Timed game: bonus seconds")
 @app_commands.choices(action=[
     app_commands.Choice(name="challenge", value="challenge"), app_commands.Choice(name="play the bot", value="bot"),
+    app_commands.Choice(name="timed challenge (your saved settings)", value="timed"),
+    app_commands.Choice(name="timed settings", value="settings"),
     app_commands.Choice(name="move", value="move"),
     app_commands.Choice(name="resign", value="resign"), app_commands.Choice(name="draw", value="draw"),
     app_commands.Choice(name="show board", value="board"), app_commands.Choice(name="leaderboard", value="top"),
@@ -2924,7 +3008,11 @@ async def chess_cmd(interaction: discord.Interaction, action: str, opponent: Opt
                     move: Optional[str] = None, level: Optional[str] = None, minutes: Optional[int] = None,
                     seconds: Optional[int] = None, increment: Optional[int] = None):
     uid = interaction.user.id
-    if action == "bot":
+    if action == "settings":
+        error = await chess_show_settings(interaction.channel, uid, interaction)
+    elif action == "timed":
+        error = await chess_challenge(interaction.channel, uid, opponent.id if opponent else None, interaction, chess_settings.get(uid))
+    elif action == "bot":
         error = await chess_start_bot(interaction.channel, uid, level or "", interaction)
     elif action == "move":
         error = await chess_play(interaction.channel, uid, move or "", interaction)
@@ -3064,7 +3152,7 @@ def match_command(message_or_text, guild_id) -> Optional[tuple[str, str]]:
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
-    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog",
+    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog", "timed",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -3253,7 +3341,9 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}chess @user`: challenge someone (or `{PREFIX}chess` for an open game anyone can accept)\n"
         "Then type your move on your turn: `e4`, `Nf3`, `exd5`, `O-O`, `e8=Q` (or `e2e4`). "
         f"`{PREFIX}move e4` works too\n"
-        f"`{PREFIX}chess @user timed 15 30 15`: timed game: minutes each, a move faster than that many seconds earns the increment, increment seconds (a 0 for seconds or increment means no bonus). Use the Time settings button to change it before the game starts\n"
+        f"`{PREFIX}timed chess @user`: timed game with your saved settings (default 15 minutes, +15s for a move under 30s)\n"
+        f"`{PREFIX}chess timed settings`: menu to change your minutes, seconds and increment any time you're not in a game\n"
+        f"`{PREFIX}chess @user timed 15 30 15`: a one-off timed game (minutes, seconds, increment). A 0 for seconds or increment means no bonus. The Time settings button on the challenge changes it before the game starts\n"
         f"`{PREFIX}chess bot [easy|medium|hard]`: play against the bot (doesn't count in stats)\n"
         f"`{PREFIX}chess resign`, `{PREFIX}chess draw` (offer or accept), `{PREFIX}chess decline`, `{PREFIX}chess board` (show it again)\n"
         f"`{PREFIX}lb chess`: most wins. `/pocho chess`: the slash version"
@@ -3769,7 +3859,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "move",
-    "disable", "enable",
+    "disable", "enable", "timed",
 }
 
 
@@ -3809,10 +3899,12 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "move" and not (rest and cg.looks_like_move(rest)):
         return None
+    if command == "timed" and not (rest and rest.lower().split()[0] == "chess" and len(rest.split()) <= 3):
+        return None
     if command in ("disable", "enable") and not (rest and rest.lower().split()[0] in GAME_ALIASES and len(rest.split()) <= 2):
         return None
     if command == "chess" and rest and not (
-        (USER_TOKEN.fullmatch(rest.split()[0]) or rest.lower().split()[0] == "timed") and len(rest.split()) <= 5
+        (USER_TOKEN.fullmatch(rest.split()[0]) or rest.lower().split()[0] in ("timed", "settings")) and len(rest.split()) <= 5
         or rest.lower() in ("resign", "draw", "accept", "decline", "board", "show", "top", "lb")
         or (rest.lower().split()[0] in ("bot", "ai") and len(rest.split()) <= 2)
     ):
@@ -3899,6 +3991,20 @@ async def handle_prefix(message: discord.Message) -> bool:
         error = await mines_command(message.channel, uid, rest)
         if error:
             await reply_temp(message, error)
+    elif command == "timed":
+        words = rest.split()
+        if not words or words[0].lower() != "chess":
+            await reply_temp(message, f"❌ Try `{PREFIX}timed chess @user`, or `{PREFIX}timed chess settings`.")
+        else:
+            tail = words[1:]
+            if tail[:1] == ["settings"]:
+                error = await chess_command(message.channel, uid, "timed settings")
+            elif tail and USER_TOKEN.fullmatch(tail[0]) is None:
+                error = f"❌ Try `{PREFIX}timed chess @user`, or `{PREFIX}timed chess settings`."
+            else:
+                error = await chess_command(message.channel, uid, " ".join(tail[:1] + ["timed"] + tail[1:]))
+            if error:
+                await reply_temp(message, error)
     elif command in ("whatsnew", "changelog"):
         await message.channel.send(embeds=whatsnew_embeds(whatsnew.ENTRIES[:1]))
     elif command == "chess":
