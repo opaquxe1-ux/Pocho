@@ -1,0 +1,75 @@
+"""The "what's new" notes the bot posts after an update (no Discord code).
+
+Add a new entry at the TOP of ENTRIES whenever you ship something, with a new version string.
+After `P update` / `P restart` the bot posts every entry newer than the last one it announced
+(at most 3), then remembers the newest version so it never repeats itself.
+"""
+import json
+import os
+import tempfile
+from typing import Optional
+
+# Newest first. Each section is (heading, [lines]).
+ENTRIES = [
+    {
+        "version": "1.4",
+        "title": "Chess, timed games and channel rules",
+        "sections": [
+            ("♟️ Chess", [
+                "`P chess @user` challenges someone, `P chess` opens a game anyone can accept. Type moves like `e4` or `Nf3`.",
+                "`P chess bot easy|medium|hard` plays the bot. Games against the bot never count in stats.",
+                "**Timed chess:** `P chess @user timed 15 30 15` (minutes, seconds, increment). A move faster than the seconds earns the increment. Change it with the **Time settings** button.",
+                "The board turns to face whoever is to move. Resign, draw offers, `P lb chess` and chess stats in `P stats`.",
+                "Untimed games forfeit after 30 minutes without a move.",
+            ]),
+            ("📌 One game per channel", [
+                "Only one of Pocho, chess or Minesweeper can run in a channel at a time. Use another channel for a second game.",
+            ]),
+            ("🛠️ Owner", [
+                "`P disable pocho|chess|minesweeper [#channel]` turns a game off in a channel, `P enable ...` turns it back on, `P disabled` lists them.",
+                "`P debug` now shows chess, Minesweeper, turned-off games and whether the background loops are running.",
+            ]),
+        ],
+    },
+    {
+        "version": "1.3",
+        "title": "Minesweeper upgrades",
+        "sections": [
+            ("💣 Minesweeper", [
+                "Chording and chord flagging, with `P ms settings` to switch each on or off.",
+                "`P ms`, `P ms hard` and bare tiles work. Tiles you already opened are reported instead of failing.",
+                "`P lb mines wins` shows the players with the most wins.",
+            ]),
+        ],
+    },
+]
+
+MAX_SHOWN = 3
+
+
+def new_entries(seen: Optional[str], entries: Optional[list] = None) -> list[dict]:
+    """Entries newer than `seen` (newest first). Nothing seen before: just the latest one."""
+    entries = ENTRIES if entries is None else entries
+    versions = [e["version"] for e in entries]
+    if seen is None or seen not in versions:
+        return entries[:1]
+    return entries[: versions.index(seen)][:MAX_SHOWN]
+
+
+def load_seen(path: str) -> Optional[str]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            value = json.load(f).get("version")
+        return str(value) if value else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def save_seen(path: str, version: str) -> None:
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"version": version}, f)
+        os.replace(tmp, path)
+    except OSError as err:
+        print(f"Couldn't save {path}: {err}")

@@ -46,6 +46,7 @@ import minesweeper as ms
 import chessgame as cg
 import chess_render as cr
 import chess_ai as ca
+import whatsnew
 from mines_render import board_png
 from history import GameHistory
 from persist import ActiveStore
@@ -84,6 +85,7 @@ PREFIXES_PATH = os.environ.get("PREFIXES_FILE", "prefixes.json")
 FLAGS_PATH = os.environ.get("FLAGS_FILE", "flags.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
 RESTART_PATH = os.environ.get("RESTART_FILE", "restart.json")
+WHATSNEW_PATH = os.environ.get("WHATSNEW_FILE", "whatsnew_seen.json")
 MINES_PATH = os.environ.get("MINES_FILE", "mines.json")
 MINES_SETTINGS_PATH = os.environ.get("MINES_SETTINGS_FILE", "mines_settings.json")
 CHESS_PATH = os.environ.get("CHESS_FILE", "chess_games.json")
@@ -1371,6 +1373,35 @@ async def announce_back_online(client: discord.Client) -> None:
             await channel.send("✅ Back online.")
         except discord.HTTPException:
             pass
+        await post_whatsnew(channel)
+
+
+def whatsnew_embeds(entries: list[dict]) -> list[discord.Embed]:
+    """One embed per release: a heading per area, a bullet per change (kept inside Discord's size limits)."""
+    embeds = []
+    for entry in entries:
+        e = discord.Embed(
+            title=f"🆕 What's new in Pocho {entry['version']}: {entry['title']}",
+            color=discord.Color.green(),
+        )
+        for heading, lines in entry["sections"][:25]:
+            text = "\n".join(f"• {line}" for line in lines)
+            e.add_field(name=heading[:256], value=text if len(text) <= 1024 else text[:1020] + "…", inline=False)
+        e.set_footer(text=f"{PREFIX}commands lists everything you can do. {PREFIX}whatsnew shows this again.")
+        embeds.append(e)
+    return embeds
+
+
+async def post_whatsnew(channel) -> None:
+    """After an update, tell this channel what changed (once per version)."""
+    entries = whatsnew.new_entries(whatsnew.load_seen(WHATSNEW_PATH))
+    if not entries:
+        return
+    try:
+        await channel.send(embeds=whatsnew_embeds(entries))
+    except discord.HTTPException:
+        return
+    whatsnew.save_seen(WHATSNEW_PATH, whatsnew.ENTRIES[0]["version"])
 
 
 async def notify_restart(client: discord.Client) -> None:
@@ -3033,7 +3064,7 @@ def match_command(message_or_text, guild_id) -> Optional[tuple[str, str]]:
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
-    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move",
+    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -3198,6 +3229,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}end`: end the game (host or moderator)\n"
         f"`{PREFIX}rules`: show the rules\n"
         f"`{PREFIX}commands`: show this list\n"
+        f"`{PREFIX}whatsnew`: what changed in the latest update\n"
         "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
         "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
     )
@@ -3867,6 +3899,8 @@ async def handle_prefix(message: discord.Message) -> bool:
         error = await mines_command(message.channel, uid, rest)
         if error:
             await reply_temp(message, error)
+    elif command in ("whatsnew", "changelog"):
+        await message.channel.send(embeds=whatsnew_embeds(whatsnew.ENTRIES[:1]))
     elif command == "chess":
         error = await chess_command(message.channel, uid, rest)
         if error:
