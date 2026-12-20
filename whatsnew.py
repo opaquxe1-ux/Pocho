@@ -12,6 +12,17 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "1.8",
+        "title": "Choose your victory emoji",
+        "sections": [
+            ("🎉 Win emoji", [
+                "`P winemoji 🦊` sets the emoji you fill the board with after you win. `P winemoji ms 🦊` or `P winemoji chess 🦊` sets just one game, and `random` resets it.",
+                "Minesweeper races: your emoji now fills your board and your opponent's board too.",
+                "Chess: the winner gets an emoji button that fills the empty squares.",
+            ]),
+        ],
+    },
+    {
         "version": "1.7",
         "title": "Minesweeper races",
         "sections": [

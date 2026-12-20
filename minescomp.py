@@ -4,11 +4,16 @@ The emoji is drawn from the host's colour-emoji font when there is one, otherwis
 fetched once (and kept in memory), otherwise a simple drawn smiley stands in.
 """
 import io
+import json
+import os
 import random
+import re
+import tempfile
+import unicodedata
 import urllib.request
 from typing import Optional
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
 
 # Plain single emoji only: no flags, no digits or keycaps, no skin-tone or joined sequences.
 EMOJIS = [
@@ -31,6 +36,9 @@ def pick_emoji(rng: Optional[random.Random] = None) -> str:
 
 
 def _from_font(emoji: str) -> Optional[Image.Image]:
+    plain = emoji.replace("\ufe0f", "")
+    if len(plain) > 1 and not features.check("raqm"):
+        return None   # without the text-layout library a flag or family would draw as separate pieces
     for path in FONT_PATHS:
         try:
             font = ImageFont.truetype(path, 109)   # colour-emoji fonts only come in this one size
@@ -84,3 +92,61 @@ def tile_image(emoji: str, size: int) -> Image.Image:
 def blank_cells(board) -> list:
     """Opened tiles with no number: the ones the winner's emoji can fill."""
     return sorted(cell for cell in board.revealed if board.count(*cell) == 0)
+
+
+_UNIT = (r"(?:[\U0001F1E6-\U0001F1FF]{2}|[0-9#*]\ufe0f?\u20e3|\U0001F3F4[\U000E0020-\U000E007E]+\U000E007F"
+         r"|[^\x00-\x7f\s\U0001F1E6-\U0001F1FF](?:\ufe0f|[\U0001F3FB-\U0001F3FF])?)")
+_EMOJI = re.compile(rf"{_UNIT}(?:\u200d{_UNIT})*")
+
+
+def clean_emoji(text: str) -> Optional[str]:
+    """One emoji of any kind (flags, keycaps, skin tones and joined families included), or None."""
+    text = (text or "").strip()
+    if not text or len(text) > 30 or not _EMOJI.fullmatch(text):
+        return None
+    for ch in text:
+        if ch.isascii() or ch in "\ufe0f\u200d\u20e3" or 0x1F3FB <= ord(ch) <= 0x1F3FF or 0xE0020 <= ord(ch) <= 0xE007F:
+            continue
+        if unicodedata.category(ch) not in ("So", "Sk", "Sm"):   # letters and the like are not emoji
+            return None
+    return text
+
+
+class WinEmoji:
+    """Each player's chosen victory emoji, per game ('ms' and 'chess'). Nothing saved means a random one."""
+
+    GAMES = ("ms", "chess")
+
+    def __init__(self, path: str):
+        self.path = path
+        self.data: dict = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                self.data = json.load(f)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as err:
+            print(f"Couldn't read {path}: {err}. Starting empty.")
+
+    def get(self, uid: int, game: str) -> Optional[str]:
+        return self.data.get(str(int(uid)), {}).get(game)
+
+    def set(self, uid: int, game: str, emoji: Optional[str]) -> None:
+        mine = self.data.setdefault(str(int(uid)), {})
+        if emoji is None:
+            mine.pop(game, None)
+        else:
+            mine[game] = emoji
+        directory = os.path.dirname(os.path.abspath(self.path))
+        try:
+            fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        except OSError as err:
+            print(f"Couldn't save {self.path}: {err}")
+
+
+def empty_squares(board) -> list:
+    """Chess squares with no piece on them (what a winner's emoji fills)."""
+    return [sq for sq in range(64) if board.piece_at(sq) is None]
