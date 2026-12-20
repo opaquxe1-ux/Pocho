@@ -28,6 +28,11 @@ ITEMS = {
                 "desc": "The normal brown board."},
     "galaxy": {"game": "chess", "name": "Galaxy", "default": False, "animated": True,
                "desc": "Animated starry nebula board with glowing pieces; your moves glide."},
+    "binary": {"game": "chess", "name": "Binary", "default": False, "animated": True,
+               "desc": "Animated terminal board: falling 0s and 1s and green glowing pieces."},
+    # `badge`: everyone holding that role badge (P make @user tester) can use it, no sharing needed
+    "tester": {"game": "chess", "name": "Tester", "default": False, "animated": True, "badge": "tester",
+               "desc": "Animated debug-console board: scrolling PASS/FAIL logs, a typed PASS tag on your last move. A thank-you to the testers."},
 }
 
 
@@ -56,9 +61,10 @@ def default_for(game: str) -> Optional[str]:
 class Cosmetics:
     """data = {"access": {item: {"co": [uid], "users": [uid]}}, "equipped": {uid: {game: item}}}"""
 
-    def __init__(self, path: str, owner_id: int):
+    def __init__(self, path: str, owner_id: int, has_badge=None):
         self.path = path
         self.owner_id = int(owner_id)
+        self.has_badge = has_badge or (lambda badge, uid: False)   # (badge name, user id) -> bool
         self.data: dict = {"access": {}, "equipped": {}}
         try:
             with open(path, encoding="utf-8") as f:
@@ -103,6 +109,8 @@ class Cosmetics:
             return "coowner"
         if int(uid) in entry.get("users", []):
             return "access"
+        if info.get("badge") and self.has_badge(info["badge"], int(uid)):
+            return "badge"
         return None
 
     def can_use(self, uid: int, item: str) -> bool:
@@ -125,7 +133,7 @@ class Cosmetics:
     # ---- sharing ----
     def grant(self, item: str, uid: int) -> bool:
         """Give access. False if they already could use it."""
-        if self.role(uid, item) is not None:
+        if self.role(uid, item) in ("owner", "coowner", "access", "free"):
             return False
         self._entry(item)["users"].append(int(uid))
         self._save()
