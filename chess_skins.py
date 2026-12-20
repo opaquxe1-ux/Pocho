@@ -22,13 +22,21 @@ H = TOP + 8 * TILE + BOTTOM
 BOARD = 8 * TILE
 FRAMES = 18
 SLIDE = 6                       # frames spent gliding the last move
-GOLD = (255, 190, 70)
-VIOLET = (150, 120, 255)
+
+# Each animated skin: nebula colours, the lift on light squares, glow and piece colours, last-move colour, effect.
+THEMES = {
+    "galaxy": dict(noise=((18, 10, 50), (92, 50, 150)), lift=(52, 40, 86), glow=((255, 190, 70), (150, 120, 255)),
+                   white=((255, 244, 214), (70, 40, 10)), black=((30, 20, 60), (190, 170, 255)),
+                   hl=(255, 205, 80), hl_edge=(255, 225, 120), label=(190, 180, 230), fx="stars"),
+    "tester": dict(noise=((4, 22, 24), (16, 96, 84)), lift=(18, 52, 46), glow=((90, 255, 160), (60, 220, 255)),
+                   white=((236, 255, 240), (8, 70, 40)), black=((6, 28, 34), (110, 245, 235)),
+                   hl=(70, 255, 150), hl_edge=(150, 255, 190), label=(120, 240, 190), fx="rain"),
+}
 
 _cache: "collections.OrderedDict" = collections.OrderedDict()
 _cache_lock = threading.Lock()
 CACHE_SIZE = 4                  # a Galaxy GIF is ~1 MB; keep the memory small on a free host
-_layers = None
+_layers: dict = {}
 
 
 def _noise_layer(seed: int):
@@ -40,11 +48,11 @@ def _noise_layer(seed: int):
     return ImageOps.autocontrast(big)
 
 
-def _base_layers():
-    """Three nebula pictures and the light-square mask; made once."""
-    global _layers
-    if _layers is None:
-        nebulae = [ImageOps.colorize(_noise_layer(s), black=(18, 10, 50), white=(92, 50, 150)) for s in (11, 29, 47)]
+def _base_layers(skin: str):
+    """Three nebula pictures and the light-square mask for a skin; made once."""
+    if skin not in _layers:
+        lo, hi = THEMES[skin]["noise"]
+        nebulae = [ImageOps.colorize(_noise_layer(s), black=lo, white=hi) for s in (11, 29, 47)]
         mask = Image.new("L", (BOARD, BOARD), 0)
         d = ImageDraw.Draw(mask)
         for rank in range(8):
@@ -52,16 +60,16 @@ def _base_layers():
                 if (file + rank) % 2 == 1:
                     x, y = file * TILE, (7 - rank) * TILE
                     d.rectangle((x, y, x + TILE - 1, y + TILE - 1), fill=255)
-        _layers = (nebulae, mask)
-    return _layers
+        _layers[skin] = (nebulae, mask)
+    return _layers[skin]
 
 
-def _background(t: float) -> Image.Image:
-    nebulae, mask = _base_layers()
+def _background(t: float, skin: str) -> Image.Image:
+    nebulae, mask = _base_layers(skin)
     ph = t * 2 * math.pi
     a = Image.blend(nebulae[0], nebulae[1], (1 + math.sin(ph)) / 2)
     b = Image.blend(a, nebulae[2], 0.55 * (1 + math.sin(2 * ph + 1)) / 2)
-    lighter = ImageChops.add(b, Image.new("RGB", b.size, (52, 40, 86)))
+    lighter = ImageChops.add(b, Image.new("RGB", b.size, THEMES[skin]["lift"]))
     return Image.composite(lighter, b, mask)
 
 
@@ -71,13 +79,13 @@ def _stars():
             for _ in range(80)]
 
 
-def _glyph_layer(pieces, positions, font, extra=()):
+def _glyph_layer(pieces, positions, font, skin, extra=()):
     """Pieces with a soft coloured glow, drawn on a transparent picture."""
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
     items = [(positions[sq], p) for sq, p in pieces] + list(extra)
     for pos, p in items:
-        c = GOLD if p.color else VIOLET
+        c = THEMES[skin]["glow"][0 if p.color else 1]
         gd.text(pos, cr.GLYPHS[p.symbol().upper()], font=font, fill=c + (255,), anchor="mm",
                 stroke_width=3, stroke_fill=c + (255,))
     glow = glow.filter(ImageFilter.GaussianBlur(5))
@@ -86,14 +94,13 @@ def _glyph_layer(pieces, positions, font, extra=()):
     td = ImageDraw.Draw(top)
     for pos, p in items:
         g = cr.GLYPHS[p.symbol().upper()]
-        if p.color:
-            td.text(pos, g, font=font, fill=(255, 244, 214), anchor="mm", stroke_width=2, stroke_fill=(70, 40, 10))
-        else:
-            td.text(pos, g, font=font, fill=(30, 20, 60), anchor="mm", stroke_width=2, stroke_fill=(190, 170, 255))
+        fill_c, edge_c = THEMES[skin]["white" if p.color else "black"]
+        td.text(pos, g, font=font, fill=fill_c, anchor="mm", stroke_width=2, stroke_fill=edge_c)
     return Image.alpha_composite(glow, top)
 
 
-def _galaxy_gif(game, flipped: bool, fill) -> bytes:
+def _skin_gif(skin: str, game, flipped: bool, fill) -> bytes:
+    theme = THEMES[skin]
     chess = cg.chess
     board = game.board
     last = chess.Move.from_uci(game.moves[-1]) if game.moves else None
@@ -117,38 +124,51 @@ def _galaxy_gif(game, flipped: bool, fill) -> bytes:
     positions = {sq: centre(sq) for sq in chess.SQUARES}
     mover = before.piece_at(last.from_square) if animate else None
 
-    final_layer = _glyph_layer(list(board.piece_map().items()), positions, font)
+    final_layer = _glyph_layer(list(board.piece_map().items()), positions, font, skin)
     slide_layer = None
     if animate:
         rest = [(sq, p) for sq, p in before.piece_map().items() if sq != last.from_square]
-        slide_layer = _glyph_layer(rest, positions, font)
+        slide_layer = _glyph_layer(rest, positions, font, skin)
 
     frame_bg = Image.new("RGB", (W, H), (22, 20, 36))
     stars = _stars()
+    rain_rng = random.Random(5)
+    rain = [(8 + c * 16.5 + rain_rng.uniform(-3, 3), rain_rng.random(), rain_rng.choice((1, 1, 2)),
+             [rain_rng.choice("01") for _ in range(5)]) for c in range(BOARD // 16)]
+    bit_font = cr._font(13, True)
     king = board.king(board.turn) if board.is_check() else None
     frames = []
     n = FRAMES
     for i in range(n):
         t = i / n
         img = frame_bg.copy()
-        img.paste(_background(t), (LEFT, TOP))
+        img.paste(_background(t, skin), (LEFT, TOP))
         img = img.convert("RGBA")
         ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         od = ImageDraw.Draw(ov)
-        for sx, sy, p, sp in stars:
-            a = (math.sin(t * 2 * math.pi * sp + p) + 1) / 2
-            x, y = LEFT + sx, TOP + sy
-            r = 0.6 + 1.3 * a
-            od.ellipse((x - r, y - r, x + r, y + r), fill=(255, 255, 255, int(70 + 185 * a)))
-            if a > 0.85:
-                od.line((x - 4, y, x + 4, y), fill=(220, 230, 255, 150))
-                od.line((x, y - 4, x, y + 4), fill=(220, 230, 255, 150))
+        if theme["fx"] == "stars":
+            for sx, sy, p, sp in stars:
+                a = (math.sin(t * 2 * math.pi * sp + p) + 1) / 2
+                x, y = LEFT + sx, TOP + sy
+                r = 0.6 + 1.3 * a
+                od.ellipse((x - r, y - r, x + r, y + r), fill=(255, 255, 255, int(70 + 185 * a)))
+                if a > 0.85:
+                    od.line((x - 4, y, x + 4, y), fill=(220, 230, 255, 150))
+                    od.line((x, y - 4, x, y + 4), fill=(220, 230, 255, 150))
+        else:   # "rain": columns of 0s and 1s falling, like a terminal
+            for col, off, sp, bits in rain:
+                for row in range(5):
+                    k = (t * sp + off - row * 0.045) % 1.0
+                    y = TOP + k * (BOARD + 30) - 10
+                    a = int(210 * (1 - row / 5) * (1 - abs(k - 0.5) * 0.6))
+                    if TOP + 6 <= y <= TOP + BOARD - 6 and col < BOARD - 6:
+                        od.text((LEFT + col, y), bits[row], font=bit_font, fill=(110, 255, 170, max(a, 20)), anchor="mm")
         pulse = (math.sin(t * 2 * math.pi * 2) + 1) / 2
         if last is not None:
             for sq in (last.from_square, last.to_square):
                 x, y = sq_xy(sq)
-                od.rectangle((x, y, x + TILE - 1, y + TILE - 1), fill=(255, 205, 80, int(55 + 80 * pulse)))
-                od.rectangle((x, y, x + TILE - 1, y + TILE - 1), outline=(255, 225, 120, int(120 + 130 * pulse)), width=3)
+                od.rectangle((x, y, x + TILE - 1, y + TILE - 1), fill=theme["hl"] + (int(55 + 80 * pulse),))
+                od.rectangle((x, y, x + TILE - 1, y + TILE - 1), outline=theme["hl_edge"] + (int(120 + 130 * pulse),), width=3)
         if king is not None:
             x, y = sq_xy(king)
             od.ellipse((x + 4, y + 4, x + TILE - 5, y + TILE - 5), fill=(226, 60, 60, 150 + int(70 * pulse)))
@@ -165,7 +185,7 @@ def _galaxy_gif(game, flipped: bool, fill) -> bytes:
             x1, y1 = centre(last.to_square)
             pos = (x0 + (x1 - x0) * k, y0 + (y1 - y0) * k - 14 * math.sin(k * math.pi))
             img = Image.alpha_composite(img, slide_layer)
-            img = Image.alpha_composite(img, _glyph_layer([], positions, font, extra=[(pos, mover)]))
+            img = Image.alpha_composite(img, _glyph_layer([], positions, font, skin, extra=[(pos, mover)]))
         else:
             img = Image.alpha_composite(img, final_layer)
         d = ImageDraw.Draw(img)
@@ -173,8 +193,8 @@ def _galaxy_gif(game, flipped: bool, fill) -> bytes:
             letter = "ABCDEFGH"[7 - j if flipped else j]
             number = str(j + 1 if flipped else 8 - j)
             d.text((LEFT + j * TILE + TILE // 2, TOP + BOARD + BOTTOM // 2), letter, font=label,
-                   fill=(190, 180, 230), anchor="mm")
-            d.text((LEFT // 2, TOP + j * TILE + TILE // 2), number, font=label, fill=(190, 180, 230), anchor="mm")
+                   fill=theme["label"], anchor="mm")
+            d.text((LEFT // 2, TOP + j * TILE + TILE // 2), number, font=label, fill=theme["label"], anchor="mm")
         frames.append(img.convert("RGB"))
 
     # one shared colour table for every frame: smaller file, no flicker between frames
@@ -195,7 +215,7 @@ def _key(skin: str, game, flipped: bool) -> tuple:
 
 def render(skin: str, game, flipped: bool = False, fill=None) -> tuple[bytes, str]:
     """The board picture for a skin: (bytes, 'png' or 'gif'). Unknown skins draw the classic board."""
-    if skin != "galaxy":
+    if skin not in THEMES:
         return cr.board_png(game, flipped=flipped, fill=fill), "png"
     key = _key(skin, game, flipped)
     if not fill:   # a board with a winner's emoji on it is shown once; only plain boards are remembered
@@ -204,9 +224,9 @@ def render(skin: str, game, flipped: bool = False, fill=None) -> tuple[bytes, st
                 _cache.move_to_end(key)
                 return _cache[key], "gif"
     try:
-        data = _galaxy_gif(game, flipped, fill)
+        data = _skin_gif(skin, game, flipped, fill)
     except Exception as err:   # never lose the game over a cosmetic: show the normal board
-        print("Galaxy board failed:", type(err).__name__, err)
+        print(f"{skin} board failed:", type(err).__name__, err)
         return cr.board_png(game, flipped=flipped, fill=fill), "png"
     if not fill:
         with _cache_lock:

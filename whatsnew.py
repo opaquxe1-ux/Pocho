@@ -21,6 +21,7 @@ ENTRIES = [
             ]),
             ("♟️ Galaxy board", [
                 "An animated starry board with glowing pieces; your last move glides into place. On your turn the board shows your own skin, and against the bot it matches yours.",
+                "🧪 Tester board: an animated green terminal board with falling 0s and 1s. Everyone with the TESTER badge can wear it automatically with `P equip chess tester`.",
             ]),
         ],
     },

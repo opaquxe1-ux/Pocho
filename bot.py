@@ -131,7 +131,7 @@ chess_store = cg.ChessStore(CHESS_PATH)
 chess_stats = cg.ChessStats(CHESS_STATS_PATH)
 chess_settings = cg.ChessSettings(CHESS_SETTINGS_PATH)
 win_emoji = mc.WinEmoji(WINEMOJI_PATH)
-cosmetic_store = cos.Cosmetics(COSMETICS_PATH, OWNER_ID)
+cosmetic_store = cos.Cosmetics(COSMETICS_PATH, OWNER_ID, has_badge=lambda badge, uid: roles.has(badge, uid))
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
 
@@ -2122,7 +2122,7 @@ def winemoji_command(uid: int, text: str) -> str:
 # Cosmetics: P inv, P equip, P unequip, P share, P unshare, P coown, P uncoown, P access
 # ---------------------------------------------------------------------------
 
-ROLE_LABEL = {"owner": "👑 owner", "coowner": "🤝 co-owner", "access": "🔑 access", "free": "free for everyone"}
+ROLE_LABEL = {"owner": "👑 owner", "coowner": "🤝 co-owner", "access": "🔑 access", "free": "free for everyone", "badge": "🧪 tester badge"}
 NO_PINGS = discord.AllowedMentions.none()
 
 
@@ -2212,7 +2212,7 @@ def unequip_command(uid: int, rest: str) -> str:
 
 
 def owned_lines(uid: int) -> str:
-    suffix = {"owner": " (owner)", "coowner": " (co)", "access": ""}
+    suffix = {"owner": " (owner)", "coowner": " (co)", "access": "", "badge": ""}
     lines = []
     for game, (emoji, name) in cos.GAMES.items():
         for item in cosmetic_store.owned_by(uid, game):
