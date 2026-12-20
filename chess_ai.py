@@ -15,7 +15,7 @@ VALUE = {chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 330, chess.ROOK: 500,
 MATE = 100000
 
 # (max search depth, seconds, chance of a random move, score noise)
-LEVELS = {"easy": (1, 3.0, 0.25, 60), "medium": (2, 6.0, 0.0, 10), "hard": (4, 10.0, 0.0, 0)}
+LEVELS = {"easy": (1, 3.0, 0.25, 60), "medium": (4, 6.0, 0.0, 10), "hard": (7, 10.0, 0.0, 0)}
 
 
 def is_bot(uid: int) -> bool:
