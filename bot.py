@@ -15,7 +15,7 @@ Environment variables:
   MINES_FILE     (optional) Minesweeper stats (default mines.json)
   MINES_SETTINGS_FILE (optional) Minesweeper settings per player (default mines_settings.json)
   CHESS_FILE / CHESS_STATS_FILE (optional) chess games in progress / chess stats
-  CHESS_IDLE_HOURS (optional) hours a player may take for a move before forfeiting (default 1)
+  CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
   RATINGS_FILE   (optional) where ranked Elo is saved (default ratings.json)
@@ -88,7 +88,7 @@ MINES_PATH = os.environ.get("MINES_FILE", "mines.json")
 MINES_SETTINGS_PATH = os.environ.get("MINES_SETTINGS_FILE", "mines_settings.json")
 CHESS_PATH = os.environ.get("CHESS_FILE", "chess_games.json")
 CHESS_STATS_PATH = os.environ.get("CHESS_STATS_FILE", "chess_stats.json")
-CHESS_IDLE_SECONDS = float(os.environ.get("CHESS_IDLE_HOURS", "1")) * 3600
+CHESS_IDLE_SECONDS = float(os.environ.get("CHESS_IDLE_MINUTES", "30")) * 60
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 updater = Updater(
     os.environ.get("UPDATE_REPO", "opaquxe1-ux/Pocho"), os.environ.get("UPDATE_TOKEN"),
@@ -401,6 +401,7 @@ last_ranked: dict[int, bool] = {}  # channel -> was the last game ranked
 last_games: dict[int, list[int]] = {}  # channel -> players of the last finished game
 bot_client: Optional[discord.Client] = None
 BOOT_TIME = time.time()
+loop_tasks: dict = {}   # background loops, so `P debug` can tell if one has died
 recent_errors: deque = deque(maxlen=5)  # (time, where, error type): never the error text
 
 
@@ -1308,10 +1309,10 @@ class PochoBot(discord.Client):
             self._restart_notice_done = True
             await notify_restart(self)
             await announce_back_online(self)
-            asyncio.create_task(matchmaker_loop())
-            asyncio.create_task(chess_loop())
+            loop_tasks["matchmaker"] = asyncio.create_task(matchmaker_loop())
+            loop_tasks["chess"] = asyncio.create_task(chess_loop())
             if backup.enabled:
-                asyncio.create_task(backup_loop())
+                loop_tasks["backup"] = asyncio.create_task(backup_loop())
             else:
                 print("Backups are off (set BACKUP_REPO and BACKUP_TOKEN to turn them on).")
         await self.change_presence(
@@ -1419,6 +1420,48 @@ async def no_game(interaction: discord.Interaction) -> None:
     )
 
 
+GAME_ALIASES = {"pocho": "pocho", "chess": "chess", "minesweeper": "mines", "mines": "mines", "mine": "mines", "ms": "mines"}
+GAME_LABELS = {"pocho": "Pocho", "chess": "Chess", "mines": "Minesweeper"}
+
+
+def is_disabled(game: str, cid: int) -> bool:
+    return flags.get(f"off:{game}:{cid}")
+
+
+def disabled_list() -> list[tuple[str, int]]:
+    out = []
+    for key, on in flags.data.items():
+        if on and key.startswith("off:"):
+            _, game, cid = key.split(":", 2)
+            if game in GAME_LABELS and cid.isdigit():
+                out.append((game, int(cid)))
+    return sorted(out)
+
+
+def channel_busy(cid: int, game: str = "") -> Optional[str]:
+    """Which game is using this channel right now (only one at a time), or None.
+    Players searching for a ranked match from here count too, except when it's more Pocho players joining them."""
+    if cid in sessions or (game != "pocho" and any(e.channel_id == cid for e in queue.entries)):
+        return "pocho"
+    if any(not g.over and g.channel_id == cid for g in chess_unique()):
+        return "chess"
+    sweep_mines()
+    if any(g.channel_id == cid for g in mine_games.values()):
+        return "mines"
+    return None
+
+
+def channel_block(cid: int, game: str) -> Optional[str]:
+    """An error text when `game` can't start in this channel (turned off, or another game is running)."""
+    if is_disabled(game, cid):
+        return f"🚫 {GAME_LABELS[game]} is turned off in this channel."
+    busy = channel_busy(cid, game)
+    if busy is not None:
+        return (f"❌ A {GAME_LABELS[busy]} game is already running in this channel. "
+                "Wait for it to finish, or play in another channel.")
+    return None
+
+
 async def open_lobby(
     channel, user_id: int, players: Optional[list[int]] = None, call_rule: bool = True,
     ranked: bool = False,
@@ -1427,6 +1470,10 @@ async def open_lobby(
     cid = channel.id
     if cid in sessions:
         return f"There's already a lobby or game in this channel. Use /pocho end to close it."
+    if is_disabled("pocho", cid):
+        return channel_block(cid, "pocho")
+    if channel_busy(cid, "pocho") is not None:
+        return channel_block(cid, "pocho")
     if queue.get(user_id):
         return f"You're in the ranked queue. Leave it first with `{PREFIX}unqueue`."
     s = Session(user_id, cid)
@@ -1677,12 +1724,16 @@ def mines_start(uid: int, channel_id: int, level_text: str = "") -> tuple[Option
     level = level_text.strip().lower()
     game = mine_game_of(uid)
     if game is not None:
+        if game.channel_id != channel_id:
+            return f"Your Minesweeper game is in <#{game.channel_id}>. Play it there, or `{PREFIX}mines quit` first.", None, ""
         if level and level != game.board.level:
             return (f"You're already in a {game.board.level} game. Finish it or `{PREFIX}mines quit` first.", None, "")
-        game.channel_id = channel_id
         return None, game, "Here's your board again."
     if level and level not in ms.LEVELS:
         return "Pick a level: `easy`, `medium` or `hard`.", None, ""
+    blocked = channel_block(channel_id, "mines")
+    if blocked:
+        return blocked, None, ""
     game = MineGame(uid, channel_id, ms.Board(level or "easy"))
     mine_games[uid] = game
     return None, game, "Tiles are named like **b4** (letter, number). Your first tile is always safe."
@@ -1943,7 +1994,7 @@ def chess_finish(game: "cg.ChessGame") -> None:
     chess_save()
 
 
-def chess_new(a: int, b: int, channel_id: int) -> tuple[Optional[str], Optional["cg.ChessGame"]]:
+def chess_new(a: int, b: int, channel_id: int, clock: Optional[dict] = None) -> tuple[Optional[str], Optional["cg.ChessGame"]]:
     if not cg.AVAILABLE:
         return "❌ Chess needs a library the host doesn't have yet. Redeploy the bot once on the host.", None
     if a == b:
@@ -1952,8 +2003,11 @@ def chess_new(a: int, b: int, channel_id: int) -> tuple[Optional[str], Optional[
         if uid in chess_games:
             name = "You're" if uid == a else f"<@{uid}> is"
             return f"❌ {name} already in a chess game.", None
+    blocked = channel_block(channel_id, "chess")
+    if blocked:
+        return blocked, None
     white, black = (a, b) if random.random() < 0.5 else (b, a)
-    game = cg.ChessGame(white, black, channel_id)
+    game = cg.ChessGame(white, black, channel_id, clock=clock)
     for uid in chess_humans(game):
         chess_games[uid] = game
     chess_save()
@@ -1966,7 +2020,7 @@ def chess_embed(game: "cg.ChessGame", note: str = "") -> tuple[discord.Embed, di
         title = "♚ Game over"
     else:
         color = discord.Color.blurple()
-        title = "♟️ Chess" + (" (check!)" if game.in_check else "")
+        title = ("⏱ Timed chess" if game.timed else "♟️ Chess") + (" (check!)" if game.in_check else "")
     lines = [f"⬜ {who(game.white)} vs ⬛ {who(game.black)}"]
     if note:
         lines.append(note)
@@ -1976,13 +2030,22 @@ def chess_embed(game: "cg.ChessGame", note: str = "") -> tuple[discord.Embed, di
     if not game.over:
         e.add_field(name="To move", value=f"{chess_name(game, game.to_move)} ({who(game.to_move)})", inline=True)
         e.add_field(name="Move", value=str(game.board.fullmove_number), inline=True)
+    if game.timed:
+        e.add_field(
+            name="Clocks",
+            value=f"⬜ {cg.format_clock(game.remaining(True))}   ⬛ {cg.format_clock(game.remaining(False))}\n"
+                  + (f"⏳ {who(game.to_move)} runs out <t:{int(time.time() + game.remaining(game.board.turn))}:R>"
+                     if not game.over else ""),
+            inline=False,
+        )
+        e.add_field(name="Time rules", value=cg.clock_text(game.clock), inline=False)
     if game.moves:
         e.add_field(name="Moves", value=game.move_list() or "-", inline=False)
         e.set_footer(text="Type a move like e4, Nf3 or O-O. Buttons below to resign or offer a draw." if not game.over else "Good game!")
     else:
         e.set_footer(text="White moves first. Type a move like e4 or Nf3.")
     e.set_image(url="attachment://chess.png")
-    return e, _file(cr.board_png(game), "chess.png")
+    return e, _file(cr.board_png(game, flipped=not game.view_white), "chess.png")
 
 
 class ChessBoardView(GuardedView):
@@ -2055,10 +2118,49 @@ class ChessDrawView(GuardedView):
         await interaction.response.edit_message(content="Draw declined. Play on!", view=None)
 
 
+def chess_challenge_text(challenger: int, target: Optional[int], clock: Optional[dict]) -> str:
+    if target is not None:
+        text = f"♟️ <@{challenger}> challenges <@{target}> to chess! Colors are picked at random."
+    else:
+        text = f"♟️ <@{challenger}> wants a game of chess. Anyone can accept!"
+    return text + (f"\n⏱ **Timed:** {cg.clock_text(clock)}" if clock else "\nNo clock.")
+
+
+class ChessClockModal(discord.ui.Modal, title="Chess time settings"):
+    minutes = discord.ui.TextInput(label="Minutes per player (0 = no clock)", max_length=3, required=True)
+    window = discord.ui.TextInput(label="Seconds: a move faster than this earns the bonus", max_length=3, required=True)
+    increment = discord.ui.TextInput(label="Increment: bonus seconds (0 = none)", max_length=3, required=True)
+
+    def __init__(self, view: "ChessChallengeView"):
+        super().__init__()
+        self.owner_view = view
+        c = view.clock or {"minutes": 15, "window": 30, "increment": 15}
+        self.minutes.default = str(view.clock["minutes"]) if view.clock else "0"
+        self.window.default = str(c["window"])
+        self.increment.default = str(c["increment"])
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            clock = cg.make_clock(int(str(self.minutes)), int(str(self.window)), int(str(self.increment)))
+        except ValueError:
+            return await interaction.response.send_message("❌ Use whole numbers only.", ephemeral=True)
+        except cg.ChessError as err:
+            return await interaction.response.send_message(f"❌ {err}", ephemeral=True)
+        v = self.owner_view
+        v.clock = clock
+        await interaction.response.edit_message(content=chess_challenge_text(v.challenger, v.target, clock), view=v)
+
+
 class ChessChallengeView(GuardedView):
-    def __init__(self, challenger: int, target: Optional[int]):
+    def __init__(self, challenger: int, target: Optional[int], clock: Optional[dict] = None):
         super().__init__(timeout=300)
-        self.challenger, self.target = challenger, target
+        self.challenger, self.target, self.clock = challenger, target, clock
+
+    @discord.ui.button(label="Time settings", style=discord.ButtonStyle.secondary)
+    async def settings(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id not in (self.challenger, self.target):
+            return await interaction.response.send_message("Only the two players can change this.", ephemeral=True)
+        await interaction.response.send_modal(ChessClockModal(self))
 
     @discord.ui.button(label="Accept", style=discord.ButtonStyle.success)
     async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2067,12 +2169,13 @@ class ChessChallengeView(GuardedView):
             return await interaction.response.send_message("You can't accept your own challenge.", ephemeral=True)
         if self.target is not None and uid != self.target:
             return await interaction.response.send_message("This challenge isn't for you.", ephemeral=True)
-        error, game = chess_new(self.challenger, uid, interaction.channel_id)
+        error, game = chess_new(self.challenger, uid, interaction.channel_id, self.clock)
         if error:
             return await interaction.response.send_message(error, ephemeral=True)
         self.stop()
         await interaction.response.edit_message(content=f"✅ <@{uid}> accepted the challenge!", embed=None, view=None)
-        await post_chess(interaction.channel, game, "Game on! Colors were picked at random.")
+        await post_chess(interaction.channel, game, "Game on! Colors were picked at random."
+                         + (f"\n⏱ {cg.clock_text(game.clock)}. White's clock is running." if game.timed else ""))
 
     @discord.ui.button(label="Decline", style=discord.ButtonStyle.danger)
     async def decline(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2090,6 +2193,10 @@ def chess_move_action(uid: int, text: str) -> tuple[Optional[str], Optional["cg.
         return f"You have no chess game running. Start one with `{PREFIX}chess @user`.", None, ""
     try:
         shown = game.move(uid, text)
+    except cg.ChessTimeout:
+        note = chess_result_text(game)
+        chess_finish(game)
+        return None, game, "⏰ " + note
     except cg.ChessError as err:
         return f"❌ {err}", None, ""
     note = f"{who(uid)} played **{shown}**."
@@ -2120,6 +2227,10 @@ def chess_draw_action(uid: int) -> tuple[Optional[str], Optional["cg.ChessGame"]
         return "You have no chess game running.", None, ""
     if ca.is_bot(game.opponent(uid)):
         return "🤖 The bot doesn't accept draws. Keep playing, or resign.", None, ""
+    if game.flag_if_out_of_time():
+        note = chess_result_text(game)
+        chess_finish(game)
+        return None, game, "⏰ " + note
     try:
         kind = game.offer_draw(uid)
     except cg.ChessError as err:
@@ -2157,11 +2268,15 @@ async def post_chess(channel, game: "cg.ChessGame", note: str = "", interaction=
             pass
 
 
-async def chess_challenge(channel, uid: int, target: Optional[int], interaction=None) -> Optional[str]:
+async def chess_challenge(channel, uid: int, target: Optional[int], interaction=None,
+                          clock: Optional[dict] = None) -> Optional[str]:
     if not cg.AVAILABLE:
         return "❌ Chess needs a library the host doesn't have yet. Redeploy the bot once on the host."
     if uid in chess_games:
         return "❌ You're already in a chess game."
+    blocked = channel_block(channel.id, "chess")
+    if blocked:
+        return blocked
     if target is not None:
         if target == uid:
             return "❌ You can't play yourself."
@@ -2169,12 +2284,11 @@ async def chess_challenge(channel, uid: int, target: Optional[int], interaction=
             return f"❌ <@{target}> is already in a chess game."
         if block_message(target):
             return "❌ They can't play right now."
-        text = f"♟️ <@{uid}> challenges <@{target}> to chess! Colors are picked at random."
         mentions = discord.AllowedMentions(users=[discord.Object(target)])
     else:
-        text = f"♟️ <@{uid}> wants a game of chess. Anyone can accept!"
         mentions = discord.AllowedMentions.none()
-    view = ChessChallengeView(uid, target)
+    text = chess_challenge_text(uid, target, clock)
+    view = ChessChallengeView(uid, target, clock)
     if interaction is not None:
         await interaction.response.send_message(text, view=view, allowed_mentions=mentions)
     else:
@@ -2201,6 +2315,10 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
     """`P chess [@user | resign | draw | decline | board | top]`. Returns an error text, or None when handled."""
     word, _, extra = arg.strip().partition(" ")
     word = word.lower()
+    if word in ("resign", "quit", "forfeit", "draw", "accept", "decline", "no", "board", "show"):
+        game = chess_games.get(uid)
+        if game is not None and game.channel_id != channel.id:
+            return f"Your chess game is in <#{game.channel_id}>. Play it there."
     if word in ("resign", "quit", "forfeit"):
         error, game, note = chess_resign_action(uid)
         if error:
@@ -2235,7 +2353,6 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
         game = chess_games.get(uid)
         if game is None:
             return "You have no chess game running."
-        game.channel_id = channel.id
         return await post_chess(channel, game, "Here's your board again.", interaction)
     if word in ("top", "lb", "leaderboard"):
         embeds = info_embeds(chess_board_text())
@@ -2246,12 +2363,23 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
         return None
     if word in ("bot", "ai", "computer", "cpu"):
         return await chess_start_bot(channel, uid, extra.strip().split(" ")[0] if extra.strip() else "", interaction)
+    tokens = arg.split()
     target = None
-    if word:
-        target = parse_user(word)
+    if tokens and tokens[0].lower() != "timed":
+        target = parse_user(tokens[0])
         if target is None:
             return f"❌ Say who to challenge: `{PREFIX}chess @user`, or `{PREFIX}chess` for an open game."
-    return await chess_challenge(channel, uid, target, interaction)
+        tokens = tokens[1:]
+    clock = None
+    if tokens:
+        if tokens[0].lower() != "timed" or not all(t.isdigit() for t in tokens[1:4]) or len(tokens) > 4:
+            return f"❌ For a timed game: `{PREFIX}chess @user timed 15 30 15` (minutes, seconds, increment)."
+        nums = [int(t) for t in tokens[1:4]]
+        try:
+            clock = cg.make_clock(*(nums + [0] * (3 - len(nums)))) if nums else cg.make_clock(15, 30, 15)
+        except cg.ChessError as err:
+            return f"❌ {err}"
+    return await chess_challenge(channel, uid, target, interaction, clock)
 
 
 async def chess_bot_move(game: "cg.ChessGame") -> str:
@@ -2270,10 +2398,12 @@ async def chess_bot_move(game: "cg.ChessGame") -> str:
 
 
 async def chess_play(channel, uid: int, text: str, interaction=None) -> Optional[str]:
+    mine = chess_games.get(uid)
+    if mine is not None and mine.channel_id != channel.id:
+        return f"Your chess game is in <#{mine.channel_id}>. Play your moves there."
     error, game, note = chess_move_action(uid, text)
     if error:
         return error
-    game.channel_id = channel.id
     if not game.over and ca.is_bot(game.to_move):
         if interaction is not None:
             await interaction.response.defer()
@@ -2313,9 +2443,6 @@ async def chess_bare(message: discord.Message) -> bool:
     text = message.content.strip()
     if not cg.looks_like_move(text) or block_message(message.author.id):
         return False
-    mg = mine_game_of(message.author.id)
-    if mg is not None and mg.channel_id == message.channel.id:
-        return False  # a Minesweeper tile like e4 looks the same; use `P move e4` when you have both going
     error = await chess_play(message.channel, message.author.id, text)
     if error:
         await reply_temp(message, error)
@@ -2328,9 +2455,9 @@ async def chess_bare(message: discord.Message) -> bool:
 
 
 async def chess_loop() -> None:
-    """Every few minutes: a player who has not moved for a day forfeits."""
+    """Flags players whose clock ran out, and forfeits players who went quiet in untimed games."""
     while True:
-        await asyncio.sleep(300)
+        await asyncio.sleep(5 if any(g.timed for g in chess_unique()) else 30)
         try:
             for game in chess_unique():
                 if not game.over and ca.is_bot(game.to_move):   # e.g. the bot restarted while it was the bot's turn
@@ -2338,7 +2465,7 @@ async def chess_loop() -> None:
                     if channel is not None:
                         await post_chess(channel, game, await chess_bot_move(game))
                     continue
-                if game.forfeit_idle(CHESS_IDLE_SECONDS):
+                if game.flag_if_out_of_time() or (not game.timed and game.forfeit_idle(CHESS_IDLE_SECONDS)):
                     note = chess_result_text(game)
                     chess_finish(game)
                     channel = bot_client.get_channel(game.channel_id) if bot_client is not None else None
@@ -2485,6 +2612,10 @@ def join_queue(channel, uid: int, name: str) -> str:
     """Add a player to the cross-server ranked queue. Returns the message to show."""
     if channel.id in sessions:
         return "❌ There's already a lobby or game in this channel. Search from another channel."
+    if is_disabled("pocho", channel.id):
+        return channel_block(channel.id, "pocho")
+    if channel_busy(channel.id, "pocho") is not None:
+        return channel_block(channel.id, "pocho")
     if in_any_session(uid):
         return "❌ You're already in a lobby or game."
     if queue.get(uid):
@@ -2748,7 +2879,9 @@ async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Option
 
 
 @pocho.command(name="chess", description="Chess: challenge someone, move, resign or offer a draw")
-@app_commands.describe(action="What to do", opponent="Who to challenge (leave empty for an open game)", move="Your move, like e4 or Nf3", level="Bot strength (when playing the bot)")
+@app_commands.describe(action="What to do", opponent="Who to challenge (leave empty for an open game)", move="Your move, like e4 or Nf3", level="Bot strength (when playing the bot)",
+                   minutes="Timed game: minutes per player", seconds="Timed game: a move faster than this many seconds earns the increment",
+                   increment="Timed game: bonus seconds")
 @app_commands.choices(action=[
     app_commands.Choice(name="challenge", value="challenge"), app_commands.Choice(name="play the bot", value="bot"),
     app_commands.Choice(name="move", value="move"),
@@ -2757,14 +2890,19 @@ async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Option
 ])
 @app_commands.choices(level=[app_commands.Choice(name=n, value=n) for n in ("easy", "medium", "hard")])
 async def chess_cmd(interaction: discord.Interaction, action: str, opponent: Optional[discord.User] = None,
-                    move: Optional[str] = None, level: Optional[str] = None):
+                    move: Optional[str] = None, level: Optional[str] = None, minutes: Optional[int] = None,
+                    seconds: Optional[int] = None, increment: Optional[int] = None):
     uid = interaction.user.id
     if action == "bot":
         error = await chess_start_bot(interaction.channel, uid, level or "", interaction)
     elif action == "move":
         error = await chess_play(interaction.channel, uid, move or "", interaction)
     elif action == "challenge":
-        error = await chess_challenge(interaction.channel, uid, opponent.id if opponent else None, interaction)
+        try:
+            clock = cg.make_clock(minutes, seconds or 0, increment or 0) if minutes else None
+        except cg.ChessError as err:
+            return await interaction.response.send_message(f"❌ {err}", ephemeral=True)
+        error = await chess_challenge(interaction.channel, uid, opponent.id if opponent else None, interaction, clock)
     else:
         error = await chess_command(interaction.channel, uid, action, interaction)
     if error:
@@ -2901,6 +3039,7 @@ OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup",
     "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update",
+    "disable", "enable", "disabled",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -3082,6 +3221,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}chess @user`: challenge someone (or `{PREFIX}chess` for an open game anyone can accept)\n"
         "Then type your move on your turn: `e4`, `Nf3`, `exd5`, `O-O`, `e8=Q` (or `e2e4`). "
         f"`{PREFIX}move e4` works too\n"
+        f"`{PREFIX}chess @user timed 15 30 15`: timed game: minutes each, a move faster than that many seconds earns the increment, increment seconds (a 0 for seconds or increment means no bonus). Use the Time settings button to change it before the game starts\n"
         f"`{PREFIX}chess bot [easy|medium|hard]`: play against the bot (doesn't count in stats)\n"
         f"`{PREFIX}chess resign`, `{PREFIX}chess draw` (offer or accept), `{PREFIX}chess decline`, `{PREFIX}chess board` (show it again)\n"
         f"`{PREFIX}lb chess`: most wins. `/pocho chess`: the slash version"
@@ -3110,6 +3250,8 @@ OWNER_HELP = (
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
+    f"`{PREFIX}disable pocho|chess|minesweeper [#channel]`: turn a game off in this channel (or the channel you name)\n"
+    f"`{PREFIX}enable pocho|chess|minesweeper [#channel]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
     f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
     f"`{PREFIX}addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
     f"`{PREFIX}setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
@@ -3235,6 +3377,14 @@ async def send_owner_help(message, args, say) -> None:
     await say("📬 Sent to your DMs." if target == message.author.id else f"📬 Sent to <@{target}>'s DMs.")
 
 
+def chess_debug_line() -> str:
+    games = chess_unique()
+    timed = sum(1 for g in games if g.timed)
+    vs_bot = sum(1 for g in games if any(ca.is_bot(u) for u in g.players))
+    return (f"Chess: {len(games)} running ({timed} timed, {vs_bot} vs bot)   "
+            f"library {'ok' if cg.AVAILABLE else 'MISSING (redeploy)'}   idle forfeit {int(CHESS_IDLE_SECONDS // 60)} min")
+
+
 def debug_text() -> str:
     client = bot_client
     unique = list({id(x): x for x in sessions.values()}.values())
@@ -3250,6 +3400,10 @@ def debug_text() -> str:
         f"Games: {len(unique) - lobbies} running, {lobbies} lobbies "
         f"({ranked_n} ranked, {cross} cross-server)",
         f"Ranked queue: {len(queue)} searching",
+        chess_debug_line(),
+        f"Minesweeper: {len(mine_games)} running   Background loops: "
+        + (", ".join(f"{n} {'running' if not t.done() else 'STOPPED'}" for n, t in sorted(loop_tasks.items())) or "none yet"),
+        "Turned off: " + (", ".join(f"{GAME_LABELS[g]} in <#{c}>" for g, c in disabled_list()) or "nothing"),
         f"Typed commands (Message Content Intent): {'on' if prefix_enabled else 'OFF, slash only'}",
         f"Backups: {'on' if backup.enabled else 'off'}",
         f"Banned or blacklisted: {len(blocklist.blacklisted) + len(blocklist.active_bans())}   "
@@ -3406,6 +3560,28 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             f"{'to' if amount > 0 else 'from'} <@{target}>. Now: {st['wins']} wins in {st['games']} games."
         )
 
+    if command in ("disable", "enable", "disabled"):
+        if command == "disabled":
+            rows = disabled_list()
+            text = "**Turned off**\n" + ("\n".join(f"{GAME_LABELS[g]}: <#{c}>" for g, c in rows) if rows else "Nothing is turned off.")
+            return await send_info(message, text)
+        words = rest.split()
+        game = GAME_ALIASES.get(words[0].lower()) if words else None
+        if game is None:
+            return await say(f"❌ Say which game: `{PREFIX}{command} pocho`, `chess` or `minesweeper` (add a #channel to pick another channel).")
+        cid = message.channel.id
+        if len(words) > 1:
+            m = re.fullmatch(r"<#(\d+)>|(\d{15,25})", words[1])
+            if not m:
+                return await say("❌ Name the channel like #general, or leave it out for this channel.")
+            cid = int(m.group(1) or m.group(2))
+            if bot_client is not None and bot_client.get_channel(cid) is None:
+                return await say("❌ I can't see that channel.")
+        flags.set(f"off:{game}:{cid}", command == "disable")
+        if command == "disable":
+            return await say(f"🚫 {GAME_LABELS[game]} is now turned off in <#{cid}>. Games already running there can finish.")
+        return await say(f"✅ {GAME_LABELS[game]} is turned back on in <#{cid}>.")
+
     if command == "debug":
         return await send_info(message, debug_text())
 
@@ -3561,6 +3737,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "move",
+    "disable", "enable",
 }
 
 
@@ -3600,8 +3777,10 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "move" and not (rest and cg.looks_like_move(rest)):
         return None
+    if command in ("disable", "enable") and not (rest and rest.lower().split()[0] in GAME_ALIASES and len(rest.split()) <= 2):
+        return None
     if command == "chess" and rest and not (
-        USER_TOKEN.fullmatch(rest.split()[0])
+        (USER_TOKEN.fullmatch(rest.split()[0]) or rest.lower().split()[0] == "timed") and len(rest.split()) <= 5
         or rest.lower() in ("resign", "draw", "accept", "decline", "board", "show", "top", "lb")
         or (rest.lower().split()[0] in ("bot", "ai") and len(rest.split()) <= 2)
     ):
