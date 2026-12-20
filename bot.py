@@ -12,6 +12,7 @@ Environment variables:
   UPDATE_REPO    (optional) repo to update the code from (default opaquxe1-ux/Pocho)
   UPDATE_TOKEN   (optional) fine-grained token with Contents READ on that repo; turns on P update
   RESTART_FILE   (optional) where a pending restart is remembered (default restart.json)
+  MINES_FILE     (optional) Minesweeper stats (default mines.json)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
   RATINGS_FILE   (optional) where ranked Elo is saved (default ratings.json)
@@ -38,6 +39,8 @@ from discord import app_commands
 from cards import table_png
 from backup import Backup, BackupError
 from updater import UpdateError, Updater
+import minesweeper as ms
+from mines_render import board_png
 from history import GameHistory
 from persist import ActiveStore
 from prefixes import DEFAULT_PREFIX, Prefixes, check_prefix, command_regex, spaced
@@ -75,6 +78,7 @@ PREFIXES_PATH = os.environ.get("PREFIXES_FILE", "prefixes.json")
 FLAGS_PATH = os.environ.get("FLAGS_FILE", "flags.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
 RESTART_PATH = os.environ.get("RESTART_FILE", "restart.json")
+MINES_PATH = os.environ.get("MINES_FILE", "mines.json")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 updater = Updater(
     os.environ.get("UPDATE_REPO", "opaquxe1-ux/Pocho"), os.environ.get("UPDATE_TOKEN"),
@@ -82,7 +86,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -100,6 +104,7 @@ history = GameHistory(HISTORY_PATH)
 ratings = Ratings(RATINGS_PATH)
 prefixes = Prefixes(PREFIXES_PATH)
 flags = Flags(FLAGS_PATH)
+mine_stats = ms.MineStats(MINES_PATH)
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
 
@@ -1309,6 +1314,8 @@ class PochoBot(discord.Client):
         if POCHO_WORD.fullmatch(message.content.strip()) and not block_message(message.author.id):
             if await call_pocho(message.channel.id, message.author.id):
                 return
+        if await mines_bare(message):
+            return
         await handle_prefix(message)
 
 
@@ -1559,6 +1566,10 @@ def stats_text(guild_id: int, uid: int) -> str:
         lines.append(f"Games: {rk['games']}, wins: {rk['wins']}, losses: {rk['losses']}, win rate: {rate}%")
     else:
         lines.append("No ranked games yet.")
+    mine_lines = mines_stats_lines(uid)
+    if mine_lines:
+        lines.append("\n💣 **Minesweeper**")
+        lines.extend(mine_lines)
     return "\n".join(lines)
 
 
@@ -1590,6 +1601,208 @@ def history_text(guild_id: int) -> str:
                 f"<t:{g['end']}:R>{tag}: <@{g['winner']}> won against {others} other player{'s' if others != 1 else ''}"
             )
     return "**Recent games**\n" + "\n".join(lines)
+
+
+# ---------------------------------------------------------------- Minesweeper
+MINE_IDLE_SECONDS = 30 * 60
+
+
+class MineGame:
+    def __init__(self, uid: int, channel_id: int, board: "ms.Board"):
+        self.uid = uid
+        self.channel_id = channel_id
+        self.board = board
+        self.msg_id: Optional[int] = None
+        self.msg_channel: Optional[int] = None
+        self.last = time.time()
+
+
+mine_games: dict[int, MineGame] = {}
+
+
+def mine_game_of(uid: int) -> Optional[MineGame]:
+    game = mine_games.get(uid)
+    if game and time.time() - game.last > MINE_IDLE_SECONDS:
+        mine_games.pop(uid, None)
+        return None
+    return game
+
+
+def sweep_mines() -> None:
+    now = time.time()
+    for uid in [u for u, g in mine_games.items() if now - g.last > MINE_IDLE_SECONDS]:
+        mine_games.pop(uid, None)
+
+
+def mines_view(game: MineGame, note: str = "", final: Optional[str] = None) -> tuple[discord.Embed, discord.File]:
+    """The board picture and its caption. `final` is 'won', 'lost' or 'quit' for a finished game."""
+    b = game.board
+    colors = {"won": discord.Color.green(), "lost": discord.Color.red(), "quit": discord.Color.dark_grey()}
+    title = {"won": "🎉 You cleared the board!", "lost": "💥 Boom! You hit a mine.", "quit": "Game over."}.get(
+        final, f"💣 Minesweeper ({b.level})"
+    )
+    e = discord.Embed(title=title, description=note or None, color=colors.get(final, discord.Color.blurple()))
+    e.add_field(name="Mines left", value=str(b.flags_left), inline=True)
+    e.add_field(name="Time", value=ms.format_time(b.seconds()), inline=True)
+    e.add_field(name="Level", value=f"{b.level.title()} ({b.cols}×{b.rows}, {b.mine_count} mines)", inline=True)
+    if final is None:
+        e.set_footer(text=f"Type a tile like b4 to open it, or f b4 to flag it. {PREFIX}mines quit to stop.")
+    e.set_image(url="attachment://minesweeper.png")
+    return e, _file(board_png(b), "minesweeper.png")
+
+
+def mines_start(uid: int, channel_id: int, level_text: str = "") -> tuple[Optional[str], Optional[MineGame], str]:
+    """Returns (error, game, note). An existing game is just shown again."""
+    sweep_mines()
+    level = level_text.strip().lower()
+    game = mine_game_of(uid)
+    if game is not None:
+        if level and level != game.board.level:
+            return (f"You're already in a {game.board.level} game. Finish it or `{PREFIX}mines quit` first.", None, "")
+        game.channel_id = channel_id
+        return None, game, "Here's your board again."
+    if level and level not in ms.LEVELS:
+        return "Pick a level: `easy`, `medium` or `hard`.", None, ""
+    game = MineGame(uid, channel_id, ms.Board(level or "easy"))
+    mine_games[uid] = game
+    return None, game, "Tiles are named like **b4** (letter, number). Your first tile is always safe."
+
+
+def mines_move(uid: int, action: str, text: str) -> tuple[Optional[str], Optional[MineGame], str, Optional[str]]:
+    """Open or flag tiles. Returns (error, game, note, final) where final is won/lost when it ended."""
+    game = mine_game_of(uid)
+    if game is None:
+        return f"You have no game running. Start one with `{PREFIX}mines`.", None, "", None
+    b = game.board
+    try:
+        cells = ms.parse_cells(text, b)
+        opened_before = len(b.revealed)
+        for r, c in cells:
+            if action == "flag":
+                b.toggle_flag(r, c)
+            else:
+                b.reveal(r, c)
+            if b.status != "playing":
+                break
+    except ms.MineError as err:
+        return f"❌ {err}", None, "", None
+    game.last = time.time()
+    if b.status == "playing":
+        return None, game, "", None
+    mine_games.pop(uid, None)
+    seconds = b.seconds()
+    won = b.status == "won"
+    new_best = mine_stats.record(uid, b.level, won, seconds)
+    note = f"Cleared in **{ms.format_time(seconds)}**." + (" 🏅 New personal best!" if new_best else "") if won else (
+        f"You hit a mine at **{ms.name(b.hit)}** after {ms.format_time(seconds)}."
+    )
+    return None, game, note, b.status
+
+
+async def post_mines(channel, game: MineGame, note: str = "", final: Optional[str] = None, interaction=None) -> None:
+    """Show the board at the bottom of the channel and remove the previous picture."""
+    embed, file = mines_view(game, note, final)
+    old_channel, old_id = game.msg_channel, game.msg_id
+    if interaction is not None:
+        await interaction.response.send_message(embed=embed, file=file)
+        sent = await interaction.original_response()
+    else:
+        sent = await channel.send(embed=embed, file=file)
+    game.msg_id, game.msg_channel = sent.id, getattr(sent.channel, "id", game.channel_id)
+    if old_id and bot_client is not None:
+        try:
+            await bot_client.get_partial_messageable(old_channel).get_partial_message(old_id).delete()
+        except (discord.HTTPException, AttributeError):
+            pass
+
+
+def mines_best_text(level: str) -> str:
+    rows = mine_stats.best_times(level)
+    head = f"**Fastest {level} times**"
+    if not rows:
+        return head + f"\nNobody has cleared a {level} board yet."
+    lines = [f"{n}. <@{uid}>: {ms.format_time(best)} ({wins} win{'s' if wins != 1 else ''})" for n, (uid, best, wins) in enumerate(rows, 1)]
+    return head + "\n" + "\n".join(lines) + f"\n\nOther levels: `{PREFIX}lb mines easy|medium|hard`"
+
+
+def mines_stats_lines(uid: int) -> list[str]:
+    data = mine_stats.get(uid)
+    lines = []
+    for level in ms.LEVELS:
+        e = data.get(level)
+        if e and e["games"]:
+            best = f", best {ms.format_time(e['best'])}" if e.get("best") is not None else ""
+            lines.append(f"{level.title()}: {e['wins']} won of {e['games']}{best}")
+    return lines
+
+
+async def mines_command(channel, uid: int, arg: str, interaction=None) -> Optional[str]:
+    """`P mines [easy|medium|hard|quit|top [level]]`. Returns an error text, or None when it posted."""
+    word, _, extra = arg.strip().partition(" ")
+    word = word.lower()
+    if word in ("quit", "stop", "end", "giveup"):
+        game = mine_game_of(uid)
+        if game is None:
+            return "You have no game running."
+        mine_games.pop(uid, None)
+        mine_stats.record(uid, game.board.level, False, game.board.seconds())
+        game.board.status, game.board.ended = "lost", time.time()
+        game.board.hit = None
+        await post_mines(channel, game, "You gave up. Here's where the mines were.", "quit", interaction)
+        return None
+    if word in ("top", "best", "lb"):
+        level = (extra.strip().lower() or "easy")
+        if level not in ms.LEVELS:
+            return "Pick a level: `easy`, `medium` or `hard`."
+        text = mines_best_text(level)
+        embeds = info_embeds(text)
+        if interaction is not None:
+            await interaction.response.send_message(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
+        else:
+            await channel.send(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
+        return None
+    error, game, note = mines_start(uid, channel.id, arg)
+    if error:
+        return error
+    await post_mines(channel, game, note, None, interaction)
+    return None
+
+
+async def mines_play(channel, uid: int, action: str, text: str, interaction=None) -> Optional[str]:
+    error, game, note, final = mines_move(uid, action, text)
+    if error:
+        return error
+    game.channel_id = channel.id
+    await post_mines(channel, game, note, final, interaction)
+    return None
+
+
+async def mines_bare(message: discord.Message) -> bool:
+    """While you have a game in this channel, typing just `b4` (or `f b4`) plays it."""
+    game = mine_game_of(message.author.id)
+    if game is None or game.channel_id != message.channel.id:
+        return False
+    text = message.content.strip()
+    action, _, rest = text.partition(" ")
+    if action.lower() in ("f", "flag") and rest and ms.looks_like_cells(rest):
+        action, cells = "flag", rest
+    elif action.lower() in ("r", "reveal", "open") and rest and ms.looks_like_cells(rest):
+        action, cells = "reveal", rest
+    elif ms.looks_like_cells(text):
+        action, cells = "reveal", text
+    else:
+        return False
+    if block_message(message.author.id):
+        return False
+    error = await mines_play(message.channel, message.author.id, action, cells)
+    if error:
+        await reply_temp(message, error)
+    else:
+        try:
+            await message.delete()
+        except (discord.HTTPException, AttributeError):
+            pass
+    return True
 
 
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
@@ -1967,6 +2180,27 @@ async def history_cmd(interaction: discord.Interaction):
     await respond_info(interaction, history_text(interaction.guild_id))
 
 
+@pocho.command(name="mines", description="Minesweeper: start a board, open or flag tiles")
+@app_commands.describe(action="What to do", tiles="A level (easy, medium, hard) to start, or tiles like b4 c5")
+@app_commands.choices(action=[
+    app_commands.Choice(name="start", value="start"), app_commands.Choice(name="open tiles", value="reveal"),
+    app_commands.Choice(name="flag tiles", value="flag"), app_commands.Choice(name="quit", value="quit"),
+    app_commands.Choice(name="fastest times", value="top"),
+])
+async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Optional[str] = None):
+    uid, text = interaction.user.id, tiles or ""
+    if action in ("reveal", "flag"):
+        error = await mines_play(interaction.channel, uid, action, text, interaction)
+    elif action == "quit":
+        error = await mines_command(interaction.channel, uid, "quit", interaction)
+    elif action == "top":
+        error = await mines_command(interaction.channel, uid, f"top {text}", interaction)
+    else:
+        error = await mines_command(interaction.channel, uid, text, interaction)
+    if error:
+        await interaction.response.send_message(error, ephemeral=True)
+
+
 @pocho.command(name="call", description="Host: switch the Pocho (last card) call on or off before the game")
 @app_commands.describe(state="on or off")
 @app_commands.choices(state=[app_commands.Choice(name="on", value="on"), app_commands.Choice(name="off", value="off")])
@@ -2091,7 +2325,7 @@ def match_command(message_or_text, guild_id) -> Optional[tuple[str, str]]:
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
-    "queue", "unqueue",
+    "queue", "unqueue", "mines", "reveal", "flag",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -2252,6 +2486,8 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}queue`: search for a ranked match against players from any server (`{PREFIX}unqueue` cancels)\n"
         f"`{PREFIX}rank` (or `{PREFIX}rank @user`), `{PREFIX}rlb` (same as `{PREFIX}lb ranked`): your rank, and the global ranked leaderboard\n"
         f"`{PREFIX}rematch`: after a game, open a lobby with the same players\n"
+        f"💣 `{PREFIX}mines` (or `{PREFIX}mines medium` / `hard`): play Minesweeper. Then just type tiles like `b4`, "
+        f"or `f b4` to flag. `{PREFIX}mines quit` stops, `{PREFIX}lb mines` shows the fastest times\n"
         f"`{PREFIX}end`: end the game (host or moderator)\n"
         f"`{PREFIX}rules`: show the rules\n"
         f"`{PREFIX}commands`: show this list\n"
@@ -2735,7 +2971,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
-    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "reveal", "flag",
 }
 
 
@@ -2761,6 +2997,10 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     if rest and command in ("lb", "leaderboard") and rest.lower() not in ("ranked", "rank", "r"):
         return None
     if rest and command == "history":
+        return None
+    if command == "mines" and rest and rest.lower().split()[0] not in ("easy", "medium", "hard", "quit", "top", "best"):
+        return None
+    if command in ("reveal", "flag") and not (rest and ms.looks_like_cells(rest)):
         return None
     return command, rest
 
@@ -2810,6 +3050,9 @@ async def handle_prefix(message: discord.Message) -> bool:
             text = history_text(gid)
         elif rest.lower() in ("ranked", "rank", "r"):
             text = ranked_leaderboard_text()
+        elif rest.lower().split()[:1] == ["mines"]:
+            level = (rest.lower().split()[1:] or ["easy"])[0]
+            text = mines_best_text(level) if level in ms.LEVELS else "❌ Pick a level: `easy`, `medium` or `hard`."
         else:
             text = leaderboard_text(gid)
         await send_info(message, text)
@@ -2832,6 +3075,14 @@ async def handle_prefix(message: discord.Message) -> bool:
                 f"Lobby opened! Others type `{PREFIX}join`. When 2 to {MAX_PLAYERS} are in, "
                 f"the host types `{PREFIX}start` again.",
             )
+    elif command == "mines":
+        error = await mines_command(message.channel, uid, rest)
+        if error:
+            await reply_temp(message, error)
+    elif command in ("reveal", "flag"):
+        error = await mines_play(message.channel, uid, command, rest)
+        if error:
+            await reply_temp(message, error)
     elif command == "ranked":
         error = await open_ranked(message.channel, uid)
         await reply_temp(
