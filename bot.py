@@ -1736,7 +1736,21 @@ def mines_best_text(level: str) -> str:
     if not rows:
         return head + f"\nNobody has cleared a {level} board yet."
     lines = [f"{n}. <@{uid}>: {ms.format_time(best)} ({wins} win{'s' if wins != 1 else ''})" for n, (uid, best, wins) in enumerate(rows, 1)]
-    return head + "\n" + "\n".join(lines) + f"\n\nOther levels: `{PREFIX}lb mines easy|medium|hard`"
+    return head + "\n" + "\n".join(lines) + (
+        f"\n\nOther levels: `{PREFIX}lb mines easy|medium|hard`. Most wins: `{PREFIX}lb mines wins`"
+    )
+
+
+def mines_wins_text() -> str:
+    rows = mine_stats.most_wins()
+    head = "**Most Minesweeper wins**"
+    if not rows:
+        return head + "\nNobody has won a board yet."
+    lines = []
+    for n, (uid, wins, games, per) in enumerate(rows, 1):
+        detail = ", ".join(f"{lv} {per[lv]}" for lv in ms.LEVELS if lv in per)
+        lines.append(f"{n}. <@{uid}>: {wins} win{'s' if wins != 1 else ''} in {games} game{'s' if games != 1 else ''} ({detail})")
+    return head + "\n" + "\n".join(lines) + f"\n\nFastest times: `{PREFIX}lb mines easy|medium|hard`"
 
 
 def mines_stats_lines(uid: int) -> list[str]:
@@ -1768,9 +1782,9 @@ async def mines_command(channel, uid: int, arg: str, interaction=None) -> Option
         return None
     if word in ("top", "best", "lb"):
         level = (extra.strip().lower() or "easy")
-        if level not in ms.LEVELS:
-            return "Pick a level: `easy`, `medium` or `hard`."
-        text = mines_best_text(level)
+        if level not in ms.LEVELS and level != "wins":
+            return "Pick a level (`easy`, `medium`, `hard`) or `wins`."
+        text = mines_wins_text() if level == "wins" else mines_best_text(level)
         embeds = info_embeds(text)
         if interaction is not None:
             await interaction.response.send_message(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
@@ -2237,7 +2251,7 @@ async def history_cmd(interaction: discord.Interaction):
 
 
 @pocho.command(name="mines", description="Minesweeper: start a board, open or flag tiles")
-@app_commands.describe(action="What to do", tiles="A level to start, tiles like b4 c5, or a setting like: chording off")
+@app_commands.describe(action="What to do", tiles="A level to start, tiles like b4 c5, a level or wins for fastest times, or a setting like: chording off")
 @app_commands.choices(action=[
     app_commands.Choice(name="start", value="start"), app_commands.Choice(name="open tiles", value="reveal"),
     app_commands.Choice(name="flag tiles", value="flag"), app_commands.Choice(name="quit", value="quit"),
@@ -2564,7 +2578,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}ms settings`: turn chording and chord flagging on or off\n"
         f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same as typing tiles\n"
         f"`{PREFIX}ms quit`: give up and see the mines\n"
-        f"`{PREFIX}lb mines`: fastest times (`{PREFIX}lb mines hard` for another level)\n"
+        f"`{PREFIX}lb mines`: fastest times (`{PREFIX}lb mines hard` for another level), `{PREFIX}lb mines wins`: most wins\n"
         "`/pocho mines`: the slash version"
     )
     return text
@@ -3062,8 +3076,13 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None  # "restart soon" is just chat
     if rest and command in ("stats", "rank") and not USER_TOKEN.fullmatch(rest.split()[0]):
         return None  # "stats are cool" is just chat
-    if rest and command in ("lb", "leaderboard") and rest.lower() not in ("ranked", "rank", "r"):
-        return None
+    if rest and command in ("lb", "leaderboard"):
+        words = rest.lower().split()
+        ok = words in (["ranked"], ["rank"], ["r"]) or (
+            words[0] in ("mines", "ms") and len(words) <= 2 and (len(words) == 1 or words[1] in ("easy", "medium", "hard", "wins"))
+        )
+        if not ok:
+            return None
     if rest and command == "history":
         return None
     if command in ("mines", "ms") and rest and rest.lower().split()[0] not in (
@@ -3122,7 +3141,10 @@ async def handle_prefix(message: discord.Message) -> bool:
             text = ranked_leaderboard_text()
         elif rest.lower().split()[:1] in (["mines"], ["ms"]):
             level = (rest.lower().split()[1:] or ["easy"])[0]
-            text = mines_best_text(level) if level in ms.LEVELS else "❌ Pick a level: `easy`, `medium` or `hard`."
+            if level == "wins":
+                text = mines_wins_text()
+            else:
+                text = mines_best_text(level) if level in ms.LEVELS else "❌ Pick a level (`easy`, `medium`, `hard`) or `wins`."
         else:
             text = leaderboard_text(gid)
         await send_info(message, text)
