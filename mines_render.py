@@ -37,7 +37,8 @@ def _flag(d, x, y):
     d.rectangle((px - 9, y + TILE - 11, px + 9, y + TILE - 8), fill=(25, 25, 25))
 
 
-def board_png(board: Board) -> bytes:
+def board_png(board: Board, fill=None) -> bytes:
+    """`fill` maps tiles to small pictures (a winner's emoji) drawn on top of opened blank tiles."""
     over = board.status != "playing"
     w = MARGIN + board.cols * TILE + 8
     h = TOP + board.rows * TILE + MARGIN
@@ -60,6 +61,9 @@ def board_png(board: Board) -> bytes:
                 n = board.count(r, c)
                 if n:
                     d.text((x + TILE // 2, y + TILE // 2), str(n), font=num_font, fill=NUMBER[n], anchor="mm")
+                if fill and cell in fill:
+                    pic = fill[cell]
+                    img.paste(pic, (x + (TILE - pic.width) // 2, y + (TILE - pic.height) // 2), pic)
             elif over and mine and cell != board.hit and cell not in board.flags:
                 d.rectangle((x + 1, y + 1, x + TILE - 2, y + TILE - 2), fill=OPEN, outline=OPEN_LINE)
                 _mine(d, x, y)
