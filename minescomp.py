@@ -115,7 +115,7 @@ def clean_emoji(text: str) -> Optional[str]:
 class WinEmoji:
     """Each player's chosen victory emoji, per game ('ms' and 'chess'). Nothing saved means a random one."""
 
-    GAMES = ("ms", "chess")
+    GAMES = ("ms", "chess", "think")   # think = the reaction the bot adds to your typed chess move
 
     def __init__(self, path: str):
         self.path = path

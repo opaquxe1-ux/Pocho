@@ -12,6 +12,17 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "2.0",
+        "title": "Chess bot reactions",
+        "sections": [
+            ("♟️ Chess", [
+                "Type a move like `e4` against the bot and it reacts to your message with ♟️ while it thinks, then replies on the board.",
+                "Pick your own reaction with `P winemoji think 🧠` (`default` resets it).",
+                "Your move now shows on the board straight away, and a bug that could start two bot searches at once is fixed.",
+            ]),
+        ],
+    },
+    {
         "version": "1.9",
         "title": "Chess bot: Expert level and smarter Medium/Hard",
         "sections": [

@@ -2082,7 +2082,9 @@ def winemoji_text(uid: int) -> str:
         return win_emoji.get(uid, game) or "random"
     return (f"🎉 Your victory emoji: Minesweeper {show('ms')}, chess {show('chess')}\n"
             f"Change it: `{PREFIX}winemoji 🦊` (both games), `{PREFIX}winemoji ms 🦊`, `{PREFIX}winemoji chess 🦊`. "
-            f"`{PREFIX}winemoji random` goes back to a random one.")
+            f"`{PREFIX}winemoji random` goes back to a random one.\n"
+            f"🤔 Chess bot reaction (added to your typed move while it thinks): {win_emoji.get(uid, 'think') or CHESS_THINKING_EMOJI}\n"
+            f"Change it: `{PREFIX}winemoji think 🧠`. `{PREFIX}winemoji think default` resets it.")
 
 
 def winemoji_command(uid: int, text: str) -> str:
@@ -2090,14 +2092,16 @@ def winemoji_command(uid: int, text: str) -> str:
     words = text.split()
     if not words:
         return winemoji_text(uid)
-    games = list(mc.WinEmoji.GAMES)
-    if words[0].lower() in ("ms", "mines", "minesweeper"):
+    games = ["ms", "chess"]
+    if words[0].lower() in ("think", "thinking", "react", "reaction"):
+        games, words = ["think"], words[1:]
+    elif words[0].lower() in ("ms", "mines", "minesweeper"):
         games, words = ["ms"], words[1:]
     elif words[0].lower() == "chess":
         games, words = ["chess"], words[1:]
     if len(words) != 1:
         return f"❌ Try `{PREFIX}winemoji 🦊` or `{PREFIX}winemoji chess random`."
-    if words[0].lower() in ("random", "reset", "none"):
+    if words[0].lower() in ("random", "reset", "none", "default"):
         emoji = None
     else:
         emoji = mc.clean_emoji(words[0])
@@ -2841,7 +2845,7 @@ async def chess_bot_move(game: "cg.ChessGame") -> str:
     return note
 
 
-async def chess_play(channel, uid: int, text: str, interaction=None) -> Optional[str]:
+async def chess_play(channel, uid: int, text: str, interaction=None, ack=None) -> Optional[str]:
     mine = chess_games.get(uid)
     if mine is not None and mine.channel_id != channel.id:
         return f"Your chess game is in <#{mine.channel_id}>. Play your moves there."
@@ -2850,6 +2854,8 @@ async def chess_play(channel, uid: int, text: str, interaction=None) -> Optional
         return error
     if not game.over and ca.is_bot(game.to_move):
         # show your move right away, then let the bot think and post its reply
+        if ack is not None:
+            await ack()   # e.g. react to the typed move so the player knows it was received
         await post_chess(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
         try:
             note += "\n" + await chess_bot_move(game)
@@ -2882,6 +2888,9 @@ async def chess_start_bot(channel, uid: int, level: str, interaction=None) -> Op
     return None
 
 
+CHESS_THINKING_EMOJI = "♟️"   # added to a typed move while the bot thinks
+
+
 async def chess_bare(message: discord.Message) -> bool:
     """While it's your turn in a chess game in this channel, typing just `e4` or `Nf3` plays it."""
     game = chess_games.get(message.author.id)
@@ -2890,7 +2899,12 @@ async def chess_bare(message: discord.Message) -> bool:
     text = message.content.strip()
     if not cg.looks_like_move(text) or block_message(message.author.id):
         return False
-    error = await chess_play(message.channel, message.author.id, text)
+    async def ack():
+        try:
+            await message.add_reaction(win_emoji.get(message.author.id, "think") or CHESS_THINKING_EMOJI)
+        except Exception:
+            pass   # no Add Reactions permission or the message is gone: the board post still follows
+    error = await chess_play(message.channel, message.author.id, text, ack=ack)
     if error:
         await reply_temp(message, error)
     else:
@@ -3704,7 +3718,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}ms settings`: turn chording and chord flagging on or off\n"
         f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same as typing tiles\n"
         f"`{PREFIX}ms quit`: give up and see the mines\n"
-        f"`{PREFIX}winemoji 🦊`: pick the emoji you fill the boards with after winning a Minesweeper race or a chess game (`{PREFIX}winemoji ms 🦊` or `chess` for one game, `random` to reset)\n"
+        f"`{PREFIX}winemoji 🦊`: pick the emoji you fill the boards with after winning a Minesweeper race or a chess game (`{PREFIX}winemoji ms 🦊` or `chess` for one game, `random` to reset). `{PREFIX}winemoji think 🧠` picks the reaction the bot adds to your typed chess move while it thinks\n"
         f"`{PREFIX}ms comp @user [easy|medium|hard]`: race a friend, each on your own board; first to clear wins, a mine loses (leave out the user for an open race)\n"
         f"`{PREFIX}lb mines`: fastest times (`{PREFIX}lb mines hard` for another level), `{PREFIX}lb mines wins`: most wins\n"
         "`/pocho mines`: the slash version"
