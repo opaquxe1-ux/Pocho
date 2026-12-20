@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "1.9",
+        "title": "Chess bot: Expert level and smarter Medium/Hard",
+        "sections": [
+            ("♟️ Harder bots", [
+                "New `P chess bot expert`: a much stronger engine that remembers positions, thinks through trades and searches deep. It takes up to 10 seconds a move.",
+                "Medium now looks 4 moves ahead and Hard up to 7, with longer thinking time (3s, 6s and 10s).",
+            ]),
+        ],
+    },
+    {
         "version": "1.8",
         "title": "Choose your victory emoji",
         "sections": [
