@@ -374,3 +374,54 @@ class ChessStats:
                 if e.get("wins", 0) or e.get("losses", 0) or e.get("draws", 0)]
         rows.sort(key=lambda r: (-r[1], r[2], -r[3], r[0]))
         return rows[:limit]
+
+
+DEFAULT_TIMED = (15, 30, 15)   # minutes, bonus window in seconds, increment in seconds
+
+
+class ChessSettings:
+    """Each player's saved timed-game settings (used when they start a timed game)."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.data: dict = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                self.data = loaded
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as err:
+            print(f"Couldn't read {path}: {err}. Using defaults.")
+
+    def _save(self) -> None:
+        directory = os.path.dirname(os.path.abspath(self.path))
+        try:
+            fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+        except OSError as err:
+            print(f"Couldn't save {self.path}: {err}")
+
+    def get(self, uid: int) -> dict:
+        m, w, i = DEFAULT_TIMED
+        try:
+            m, w, i = (int(x) for x in self.data.get(str(int(uid)), DEFAULT_TIMED))
+            return make_clock(m, w, i) or make_clock(*DEFAULT_TIMED)
+        except (ChessError, ValueError, TypeError):
+            return make_clock(*DEFAULT_TIMED)
+
+    def set(self, uid: int, minutes: int, window: int, increment: int) -> dict:
+        if minutes < 1:
+            raise ChessError("A timed game needs at least 1 minute per player.")
+        clock = make_clock(minutes, window, increment)
+        self.data[str(int(uid))] = [minutes, window, increment]
+        self._save()
+        return clock
+
+    def reset(self, uid: int) -> dict:
+        self.data.pop(str(int(uid)), None)
+        self._save()
+        return make_clock(*DEFAULT_TIMED)

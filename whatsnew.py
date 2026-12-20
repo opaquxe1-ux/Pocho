@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "1.5",
+        "title": "Saved timed chess settings",
+        "sections": [
+            ("⏱ Timed chess", [
+                "`P chess timed settings` opens a menu to set your minutes, seconds and increment. They're saved and you can change them any time you're not in a game.",
+                "`P timed chess @user` starts a timed game with your saved settings. `P chess @user timed 10 20 5` still works for a one-off.",
+            ]),
+        ],
+    },
+    {
         "version": "1.4",
         "title": "Chess, timed games and channel rules",
         "sections": [
