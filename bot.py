@@ -2486,8 +2486,6 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}queue`: search for a ranked match against players from any server (`{PREFIX}unqueue` cancels)\n"
         f"`{PREFIX}rank` (or `{PREFIX}rank @user`), `{PREFIX}rlb` (same as `{PREFIX}lb ranked`): your rank, and the global ranked leaderboard\n"
         f"`{PREFIX}rematch`: after a game, open a lobby with the same players\n"
-        f"💣 `{PREFIX}mines` (or `{PREFIX}mines medium` / `hard`): play Minesweeper. Then just type tiles like `b4`, "
-        f"or `f b4` to flag. `{PREFIX}mines quit` stops, `{PREFIX}lb mines` shows the fastest times\n"
         f"`{PREFIX}end`: end the game (host or moderator)\n"
         f"`{PREFIX}rules`: show the rules\n"
         f"`{PREFIX}commands`: show this list\n"
@@ -2499,6 +2497,15 @@ def commands_text(uid: int) -> str:
             f"\n\nYou can add emojis: `{PREFIX}addemoji name` with an image attached, "
             f"and `{PREFIX}emojis` lists them."
         )
+    text += (
+        "\n\n**Minesweeper**\n"
+        f"`{PREFIX}mines`: start an easy board (`{PREFIX}mines medium` or `{PREFIX}mines hard` for bigger ones)\n"
+        "Then type a tile like `b4` to open it, or `f b4` to flag it. You can send several: `b4 c5 d6`\n"
+        f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same thing, with the command\n"
+        f"`{PREFIX}mines quit`: give up and see the mines\n"
+        f"`{PREFIX}lb mines`: fastest times (`{PREFIX}lb mines hard` for another level)\n"
+        "`/pocho mines`: the slash version"
+    )
     return text
 
 
