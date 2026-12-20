@@ -8,7 +8,7 @@ from typing import Optional
 
 import chess
 
-BOT_IDS = {-1: "easy", -2: "medium", -3: "hard"}   # fake "user ids" for the bot in a saved game
+BOT_IDS = {-1: "easy", -2: "medium", -3: "hard", -4: "expert"}   # fake "user ids" for the bot in a saved game
 LEVEL_ID = {name: uid for uid, name in BOT_IDS.items()}
 
 VALUE = {chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 330, chess.ROOK: 500, chess.QUEEN: 900, chess.KING: 0}
@@ -16,6 +16,9 @@ MATE = 100000
 
 # (max search depth, seconds, chance of a random move, score noise)
 LEVELS = {"easy": (1, 3.0, 0.25, 60), "medium": (4, 6.0, 0.0, 10), "hard": (7, 10.0, 0.0, 0)}
+
+
+EXPERT_SECONDS = 10.0   # the expert levels uses chess_expert.py (much stronger search) with this time cap per move
 
 
 def is_bot(uid: int) -> bool:
@@ -91,6 +94,9 @@ def _search(board, depth, alpha, beta, deadline, ply=0):
 def choose_move(board: "chess.Board", level: str, rng: Optional[random.Random] = None) -> "chess.Move":
     """Pick a move for the side to move. `board` is not changed."""
     rng = rng or random
+    if level == "expert":
+        import chess_expert
+        return chess_expert.choose_move(board, EXPERT_SECONDS, rng=rng)
     max_depth, seconds, random_chance, noise = LEVELS[level]
     legal = list(board.legal_moves)
     if not legal:

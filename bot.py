@@ -2859,7 +2859,7 @@ async def chess_play(channel, uid: int, text: str, interaction=None) -> Optional
 async def chess_start_bot(channel, uid: int, level: str, interaction=None) -> Optional[str]:
     level = level.lower() or "medium"
     if level not in ca.LEVEL_ID:
-        return f"❌ Pick a level: easy, medium or hard. Example: `{PREFIX}chess bot hard`."
+        return f"❌ Pick a level: easy, medium, hard or expert. Example: `{PREFIX}chess bot expert`."
     error, game = chess_new(uid, ca.LEVEL_ID[level], channel.id)
     if error:
         return error
@@ -3336,7 +3336,7 @@ async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Option
     app_commands.Choice(name="resign", value="resign"), app_commands.Choice(name="draw", value="draw"),
     app_commands.Choice(name="show board", value="board"), app_commands.Choice(name="leaderboard", value="top"),
 ])
-@app_commands.choices(level=[app_commands.Choice(name=n, value=n) for n in ("easy", "medium", "hard")])
+@app_commands.choices(level=[app_commands.Choice(name=n, value=n) for n in ("easy", "medium", "hard", "expert")])
 async def chess_cmd(interaction: discord.Interaction, action: str, opponent: Optional[discord.User] = None,
                     move: Optional[str] = None, level: Optional[str] = None, minutes: Optional[int] = None,
                     seconds: Optional[int] = None, increment: Optional[int] = None):
@@ -3706,7 +3706,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}timed chess @user`: timed game with your saved settings (default 15 minutes, +15s for a move under 30s)\n"
         f"`{PREFIX}chess timed settings`: menu to change your minutes, seconds and increment any time you're not in a game\n"
         f"`{PREFIX}chess @user timed 15 30 15`: a one-off timed game (minutes, seconds, increment). A 0 for seconds or increment means no bonus. The Time settings button on the challenge changes it before the game starts\n"
-        f"`{PREFIX}chess bot [easy|medium|hard]`: play against the bot (doesn't count in stats)\n"
+        f"`{PREFIX}chess bot [easy|medium|hard|expert]`: play against the bot (doesn't count in stats)\n"
         f"`{PREFIX}chess resign`, `{PREFIX}chess draw` (offer or accept), `{PREFIX}chess decline`, `{PREFIX}chess board` (show it again)\n"
         f"`{PREFIX}lb chess`: most wins. `/pocho chess`: the slash version"
     )
