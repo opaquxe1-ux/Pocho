@@ -2841,7 +2841,7 @@ async def chess_bot_move(game: "cg.ChessGame") -> str:
     return note
 
 
-async def chess_play(channel, uid: int, text: str, interaction=None) -> Optional[str]:
+async def chess_play(channel, uid: int, text: str, interaction=None, ack=None) -> Optional[str]:
     mine = chess_games.get(uid)
     if mine is not None and mine.channel_id != channel.id:
         return f"Your chess game is in <#{mine.channel_id}>. Play your moves there."
@@ -2850,6 +2850,8 @@ async def chess_play(channel, uid: int, text: str, interaction=None) -> Optional
         return error
     if not game.over and ca.is_bot(game.to_move):
         # show your move right away, then let the bot think and post its reply
+        if ack is not None:
+            await ack()   # e.g. react to the typed move so the player knows it was received
         await post_chess(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
         try:
             note += "\n" + await chess_bot_move(game)
@@ -2882,6 +2884,9 @@ async def chess_start_bot(channel, uid: int, level: str, interaction=None) -> Op
     return None
 
 
+CHESS_THINKING_EMOJI = "🤔"   # added to a typed move while the bot thinks
+
+
 async def chess_bare(message: discord.Message) -> bool:
     """While it's your turn in a chess game in this channel, typing just `e4` or `Nf3` plays it."""
     game = chess_games.get(message.author.id)
@@ -2890,7 +2895,12 @@ async def chess_bare(message: discord.Message) -> bool:
     text = message.content.strip()
     if not cg.looks_like_move(text) or block_message(message.author.id):
         return False
-    error = await chess_play(message.channel, message.author.id, text)
+    async def ack():
+        try:
+            await message.add_reaction(CHESS_THINKING_EMOJI)
+        except Exception:
+            pass   # no Add Reactions permission or the message is gone: the board post still follows
+    error = await chess_play(message.channel, message.author.id, text, ack=ack)
     if error:
         await reply_temp(message, error)
     else:
