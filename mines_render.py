@@ -7,7 +7,8 @@ from cards import _font
 from minesweeper import COLS, Board
 
 TILE = 42
-MARGIN = 32
+MARGIN = 32   # room for the row numbers (left) and the column letters (bottom)
+TOP = 8
 BG = (35, 39, 42)
 HIDDEN = (88, 101, 242)
 HIDDEN_LIGHT = (122, 134, 255)
@@ -39,18 +40,19 @@ def _flag(d, x, y):
 def board_png(board: Board) -> bytes:
     over = board.status != "playing"
     w = MARGIN + board.cols * TILE + 8
-    h = MARGIN + board.rows * TILE + 8
+    h = TOP + board.rows * TILE + MARGIN
     img = Image.new("RGB", (w, h), BG)
     d = ImageDraw.Draw(img)
     label = _font(18)
     for c in range(board.cols):
-        d.text((MARGIN + c * TILE + TILE // 2, MARGIN // 2), COLS[c].upper(), font=label, fill=(200, 204, 214), anchor="mm")
+        d.text((MARGIN + c * TILE + TILE // 2, TOP + board.rows * TILE + MARGIN // 2), COLS[c].upper(),
+               font=label, fill=(200, 204, 214), anchor="mm")
     for r in range(board.rows):
-        d.text((MARGIN // 2, MARGIN + r * TILE + TILE // 2), str(r + 1), font=label, fill=(200, 204, 214), anchor="mm")
+        d.text((MARGIN // 2, TOP + r * TILE + TILE // 2), str(r + 1), font=label, fill=(200, 204, 214), anchor="mm")
     num_font = _font(26)
     for r in range(board.rows):
         for c in range(board.cols):
-            x, y = MARGIN + c * TILE, MARGIN + r * TILE
+            x, y = MARGIN + c * TILE, TOP + r * TILE
             cell = (r, c)
             mine = board.mines is not None and cell in board.mines
             if cell in board.revealed:

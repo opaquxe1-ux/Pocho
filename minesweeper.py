@@ -228,6 +228,17 @@ class MineStats:
     def get(self, uid: int) -> dict:
         return self.data.get(str(int(uid)), {})
 
+    def most_wins(self, limit: int = 10) -> list[tuple[int, int, int, dict]]:
+        """(user id, total wins, total games, wins per level), most wins first."""
+        rows = []
+        for uid, levels in self.data.items():
+            wins = sum(e.get("wins", 0) for e in levels.values())
+            games = sum(e.get("games", 0) for e in levels.values())
+            if wins:
+                rows.append((int(uid), wins, games, {lv: e.get("wins", 0) for lv, e in levels.items() if e.get("wins")}))
+        rows.sort(key=lambda r: (-r[1], r[2], r[0]))
+        return rows[:limit]
+
     def best_times(self, level: str, limit: int = 10) -> list[tuple[int, int, int]]:
         """(user id, best seconds, wins), fastest first."""
         rows = [
