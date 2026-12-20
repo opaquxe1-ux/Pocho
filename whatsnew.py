@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "1.6",
+        "title": "Server admins can turn games on and off",
+        "sections": [
+            ("🛡️ Admin tools", [
+                "Server admins (Manage Server) can use `P disable pocho|chess|minesweeper [#channel #channel...]` and `P enable ...` for channels in their own server, or `/pocho disable` and `/pocho enable`.",
+                "`P disabled` lists what's turned off in your server.",
+            ]),
+        ],
+    },
+    {
         "version": "1.5",
         "title": "Saved timed chess settings",
         "sections": [

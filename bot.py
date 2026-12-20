@@ -3028,6 +3028,32 @@ async def chess_cmd(interaction: discord.Interaction, action: str, opponent: Opt
         await interaction.response.send_message(error, ephemeral=True)
 
 
+GAME_CHOICES = [app_commands.Choice(name=n, value=v) for n, v in (("Pocho", "pocho"), ("Chess", "chess"), ("Minesweeper", "mines"))]
+
+
+async def game_switch_slash(interaction: discord.Interaction, command: str, game: str, channel):
+    if not can_switch_games(interaction.user.id, interaction.permissions):
+        return await interaction.response.send_message("❌ Only server admins (Manage Server) can turn games on or off.", ephemeral=True)
+    cid = channel.id if channel is not None else interaction.channel_id
+    await interaction.response.send_message(game_switch(command, game, [cid], interaction.user.id == OWNER_ID))
+
+
+@pocho.command(name="disable", description="Server admins: turn a game off in a channel")
+@app_commands.describe(game="Which game", channel="Which channel (this one if left empty)")
+@app_commands.choices(game=GAME_CHOICES)
+@app_commands.default_permissions(manage_guild=True)
+async def disable_cmd(interaction: discord.Interaction, game: str, channel: Optional[discord.TextChannel] = None):
+    await game_switch_slash(interaction, "disable", game, channel)
+
+
+@pocho.command(name="enable", description="Server admins: turn a game back on in a channel")
+@app_commands.describe(game="Which game", channel="Which channel (this one if left empty)")
+@app_commands.choices(game=GAME_CHOICES)
+@app_commands.default_permissions(manage_guild=True)
+async def enable_cmd(interaction: discord.Interaction, game: str, channel: Optional[discord.TextChannel] = None):
+    await game_switch_slash(interaction, "enable", game, channel)
+
+
 @pocho.command(name="call", description="Host: switch the Pocho (last card) call on or off before the game")
 @app_commands.describe(state="on or off")
 @app_commands.choices(state=[app_commands.Choice(name="on", value="on"), app_commands.Choice(name="off", value="off")])
@@ -3152,13 +3178,12 @@ def match_command(message_or_text, guild_id) -> Optional[tuple[str, str]]:
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
-    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog", "timed",
+    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup",
     "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update",
-    "disable", "enable", "disabled",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -3318,6 +3343,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}rules`: show the rules\n"
         f"`{PREFIX}commands`: show this list\n"
         f"`{PREFIX}whatsnew`: what changed in the latest update\n"
+        f"`{PREFIX}disable pocho|chess|minesweeper [#channel ...]`, `{PREFIX}enable ...`: server admins turn a game off or on in channels. `{PREFIX}disabled` lists what's off\n"
         "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
         "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
     )
@@ -3372,7 +3398,7 @@ OWNER_HELP = (
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
-    f"`{PREFIX}disable pocho|chess|minesweeper [#channel #channel...]`: turn a game off in this channel (or the channels you name)\n"
+    f"`{PREFIX}disable pocho|chess|minesweeper [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
     f"`{PREFIX}enable pocho|chess|minesweeper [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
     f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
     f"`{PREFIX}addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
@@ -3609,6 +3635,60 @@ async def handle_restart(message: discord.Message, command: str, tokens: list[st
         raise SystemExit(1)
 
 
+def can_switch_games(uid: int, perms, proxy: bool = False) -> bool:
+    """The owner, or a server admin (Manage Server), may turn games on and off."""
+    return uid == OWNER_ID or proxy or getattr(perms, "manage_guild", False) is True
+
+
+def channel_guild_id(cid: int) -> Optional[int]:
+    ch = bot_client.get_channel(cid) if bot_client is not None else None
+    return getattr(getattr(ch, "guild", None), "id", None) if ch is not None else None
+
+
+def game_switch(command: str, game: str, cids: list[int], is_owner: bool) -> str:
+    for cid in cids:
+        flags.set(f"off:{game}:{cid}", command == "disable")
+    places = ", ".join(f"<#{c}>" for c in cids)
+    if command == "disable":
+        return f"🚫 {GAME_LABELS[game]} is now turned off in {places}. Games already running there can finish."
+    return f"✅ {GAME_LABELS[game]} is turned back on in {places}."
+
+
+def disabled_text(guild_id: Optional[int], is_owner: bool) -> str:
+    rows = [(g, c) for g, c in disabled_list() if is_owner or channel_guild_id(c) == guild_id]
+    return "**Turned off**\n" + ("\n".join(f"{GAME_LABELS[g]}: <#{c}>" for g, c in rows) if rows else "Nothing is turned off.")
+
+
+async def handle_game_switch(message: discord.Message, command: str, rest: str) -> None:
+    """`P disable|enable pocho|chess|minesweeper [#channel ...]` for server admins (and the owner), `P disabled` for all."""
+    uid = message.author.id
+    owner = uid == OWNER_ID or getattr(message, "owner_proxy", False) is True
+    gid = getattr(message.guild, "id", None)
+    if command == "disabled":
+        return await send_info(message, disabled_text(gid, owner))
+    if not can_switch_games(uid, getattr(message.author, "guild_permissions", None), owner):
+        return await reply_temp(message, "❌ Only server admins (Manage Server) can turn games on or off.")
+    words = rest.split()
+    game = GAME_ALIASES.get(words[0].lower()) if words else None
+    if game is None:
+        return await reply_temp(message, f"❌ Say which game: `{PREFIX}{command} pocho`, `chess` or `minesweeper` (add #channels to pick other channels).")
+    cids = [message.channel.id]
+    if len(words) > 1:
+        cids = []
+        for word in words[1:]:   # one or more channels: `disable chess #a #b`
+            m = re.fullmatch(r"<#(\d+)>|(\d{15,25})", word)
+            if not m:
+                return await reply_temp(message, "❌ Name the channels like #general #games, or leave them out for this channel. Nothing was changed.")
+            cid = int(m.group(1) or m.group(2))
+            if bot_client is not None and bot_client.get_channel(cid) is None:
+                return await reply_temp(message, f"❌ I can't see {word}. Nothing was changed.")
+            if not owner and channel_guild_id(cid) != gid:
+                return await reply_temp(message, f"❌ {word} isn't a channel in this server. Nothing was changed.")
+            if cid not in cids:
+                cids.append(cid)
+    await reply_temp(message, game_switch(command, game, cids, owner))
+
+
 async def handle_owner(message: discord.Message, command: str, rest: str) -> None:
     cid = message.channel.id
     tokens = rest.split()
@@ -3681,34 +3761,6 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             f"✅ {verb} {abs(amount)} {one if abs(amount) == 1 else many} "
             f"{'to' if amount > 0 else 'from'} <@{target}>. Now: {st['wins']} wins in {st['games']} games."
         )
-
-    if command in ("disable", "enable", "disabled"):
-        if command == "disabled":
-            rows = disabled_list()
-            text = "**Turned off**\n" + ("\n".join(f"{GAME_LABELS[g]}: <#{c}>" for g, c in rows) if rows else "Nothing is turned off.")
-            return await send_info(message, text)
-        words = rest.split()
-        game = GAME_ALIASES.get(words[0].lower()) if words else None
-        if game is None:
-            return await say(f"❌ Say which game: `{PREFIX}{command} pocho`, `chess` or `minesweeper` (add a #channel to pick another channel).")
-        cids = [message.channel.id]
-        if len(words) > 1:
-            cids = []
-            for word in words[1:]:   # one or more channels: `disable chess #a #b`
-                m = re.fullmatch(r"<#(\d+)>|(\d{15,25})", word)
-                if not m:
-                    return await say("❌ Name the channels like #general #games, or leave them out for this channel. Nothing was changed.")
-                cid = int(m.group(1) or m.group(2))
-                if bot_client is not None and bot_client.get_channel(cid) is None:
-                    return await say(f"❌ I can't see {word}. Nothing was changed.")
-                if cid not in cids:
-                    cids.append(cid)
-        for cid in cids:
-            flags.set(f"off:{game}:{cid}", command == "disable")
-        places = ", ".join(f"<#{c}>" for c in cids)
-        if command == "disable":
-            return await say(f"🚫 {GAME_LABELS[game]} is now turned off in {places}. Games already running there can finish.")
-        return await say(f"✅ {GAME_LABELS[game]} is turned back on in {places}.")
 
     if command == "debug":
         return await send_info(message, debug_text())
@@ -3948,6 +4000,8 @@ async def handle_prefix(message: discord.Message) -> bool:
     blocked = None if (getattr(message, "owner_proxy", False) is True) else block_message(uid)
     if blocked:
         await reply_temp(message, blocked)
+    elif command in ("disable", "enable", "disabled"):
+        await handle_game_switch(message, command, rest)
     elif command in OWNER_COMMANDS or command in EMOJI_COMMANDS:
         await handle_owner(message, command, rest)
     elif command == "commands":
