@@ -2826,7 +2826,11 @@ async def chess_bot_move(game: "cg.ChessGame") -> str:
     """Let the bot play its move (searching in a thread so the bot stays responsive). Returns a note."""
     bot_id = game.to_move
     level = ca.BOT_IDS[bot_id]
-    move = await asyncio.to_thread(ca.choose_move, game.board, level)
+    game.thinking = True   # the background loop must not start a second search for the same turn
+    try:
+        move = await asyncio.to_thread(ca.choose_move, game.board, level)
+    finally:
+        game.thinking = False
     shown = game.move(bot_id, move.uci())
     note = f"{ca.bot_name(bot_id)} played **{shown}**."
     if game.over:
@@ -2845,13 +2849,15 @@ async def chess_play(channel, uid: int, text: str, interaction=None) -> Optional
     if error:
         return error
     if not game.over and ca.is_bot(game.to_move):
-        if interaction is not None:
-            await interaction.response.defer()
+        # show your move right away, then let the bot think and post its reply
+        await post_chess(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
         try:
             note += "\n" + await chess_bot_move(game)
         except Exception as err:
             note_error("chess bot", err)
             note += "\n⚠️ The bot hit a problem; it will try again shortly."
+        await post_chess(channel, game, note, interaction)
+        return None
     await post_chess(channel, game, note, interaction)
     return None
 
@@ -2865,12 +2871,13 @@ async def chess_start_bot(channel, uid: int, level: str, interaction=None) -> Op
         return error
     note = f"Game on! You play {chess_name(game, uid)} against {ca.bot_name(ca.LEVEL_ID[level])}. Games against the bot don't count in stats."
     if ca.is_bot(game.to_move):
-        if interaction is not None:
-            await interaction.response.defer()
+        await post_chess(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
         try:
             note += "\n" + await chess_bot_move(game)
         except Exception as err:
             note_error("chess bot", err)
+        await post_chess(channel, game, note, interaction)
+        return None
     await post_chess(channel, game, note, interaction)
     return None
 
@@ -2901,6 +2908,8 @@ async def chess_loop() -> None:
         try:
             for game in chess_unique():
                 if not game.over and ca.is_bot(game.to_move):   # e.g. the bot restarted while it was the bot's turn
+                    if getattr(game, "thinking", False):
+                        continue   # a search for this turn is already running
                     channel = bot_client.get_channel(game.channel_id) if bot_client is not None else None
                     if channel is not None:
                         await post_chess(channel, game, await chess_bot_move(game))
