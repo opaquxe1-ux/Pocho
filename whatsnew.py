@@ -21,7 +21,7 @@ ENTRIES = [
             ]),
             ("♟️ Galaxy board", [
                 "An animated starry board with glowing pieces; your last move glides into place. On your turn the board shows your own skin, and against the bot it matches yours.",
-                "🧪 Tester board: an animated potion-lab board with rising bubbles. Everyone with the TESTER badge can wear it automatically with `P equip chess tester`.",
+                "🧪 Tester board: an animated QA-scanner board: a scan beam sweeps the board ticking every square, bugs crawl along and get caught, and your last move gets a green check. Everyone with the TESTER badge can wear it automatically with `P equip chess tester`.",
                 "💻 Binary board: an animated green terminal board with falling 0s and 1s (the owner can share it).",
             ]),
         ],
