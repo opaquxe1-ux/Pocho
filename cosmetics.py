@@ -16,10 +16,11 @@ from typing import Optional
 GAMES = {
     "chess": ("♟️", "Chess"),
     "ms": ("💣", "Minesweeper"),
+    "4row": ("🔴", "4 in a Row"),
     "pocho": ("🃏", "Pocho"),
 }
 GAME_ALIASES = {
-    "chess": "chess", "ms": "ms", "mines": "ms", "minesweeper": "ms", "pocho": "pocho", "uno": "pocho",
+    "chess": "chess", "ms": "ms", "4row": "4row", "fourrow": "4row", "mines": "ms", "minesweeper": "ms", "pocho": "pocho", "uno": "pocho",
 }
 
 # id -> details. `default` ones are free for everyone and can't be shared or removed.

@@ -17,6 +17,8 @@ Environment variables:
   WINEMOJI_FILE (optional) Each player's chosen victory emoji (default winemoji.json)
   COSMETICS_FILE (optional) Who owns, shares and wears which cosmetics (default cosmetics.json)
   CHESS_FILE / CHESS_STATS_FILE / CHESS_SETTINGS_FILE (optional) chess games in progress / stats / saved timed settings
+  FOURROW_FILE / FOURROW_STATS_FILE (optional) 4 in a Row games in progress / stats
+  FOURROW_IDLE_MINUTES (optional) minutes a player may take per move in 4 in a Row before forfeiting (default 30)
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
@@ -51,6 +53,9 @@ import chess_render as cr
 import chess_skins as skins
 import cosmetics as cos
 import chess_ai as ca
+import fourrow as fr
+import fourrow_ai as fr_ai
+import fourrow_render as fr_render
 import whatsnew
 import minescomp as mc
 from mines_render import board_png
@@ -99,6 +104,9 @@ CHESS_STATS_PATH = os.environ.get("CHESS_STATS_FILE", "chess_stats.json")
 CHESS_SETTINGS_PATH = os.environ.get("CHESS_SETTINGS_FILE", "chess_settings.json")
 WINEMOJI_PATH = os.environ.get("WINEMOJI_FILE", "winemoji.json")
 COSMETICS_PATH = os.environ.get("COSMETICS_FILE", "cosmetics.json")
+FOURROW_PATH = os.environ.get("FOURROW_FILE", "fourrow_games.json")
+FOURROW_STATS_PATH = os.environ.get("FOURROW_STATS_FILE", "fourrow_stats.json")
+FR_IDLE_SECONDS = float(os.environ.get("FOURROW_IDLE_MINUTES", "30")) * 60
 CHESS_IDLE_SECONDS = float(os.environ.get("CHESS_IDLE_MINUTES", "30")) * 60
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 updater = Updater(
@@ -107,7 +115,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -128,6 +136,8 @@ flags = Flags(FLAGS_PATH)
 mine_stats = ms.MineStats(MINES_PATH)
 mine_settings = ms.MineSettings(MINES_SETTINGS_PATH)
 chess_store = cg.ChessStore(CHESS_PATH)
+fr_store = fr.FourRowStore(FOURROW_PATH)
+fr_stats = cg.ChessStats(FOURROW_STATS_PATH)
 chess_stats = cg.ChessStats(CHESS_STATS_PATH)
 chess_settings = cg.ChessSettings(CHESS_SETTINGS_PATH)
 win_emoji = mc.WinEmoji(WINEMOJI_PATH)
@@ -1325,6 +1335,7 @@ class PochoBot(discord.Client):
             await announce_back_online(self)
             loop_tasks["matchmaker"] = asyncio.create_task(matchmaker_loop())
             loop_tasks["chess"] = asyncio.create_task(chess_loop())
+            loop_tasks["4row"] = asyncio.create_task(fr_loop())
             if backup.enabled:
                 loop_tasks["backup"] = asyncio.create_task(backup_loop())
             else:
@@ -1344,6 +1355,8 @@ class PochoBot(discord.Client):
             if await call_pocho(message.channel.id, message.author.id):
                 return
         if await chess_bare(message):
+            return
+        if await fr_bare(message):
             return
         if await mines_bare(message):
             return
@@ -1463,8 +1476,8 @@ async def no_game(interaction: discord.Interaction) -> None:
     )
 
 
-GAME_ALIASES = {"pocho": "pocho", "chess": "chess", "minesweeper": "mines", "mines": "mines", "mine": "mines", "ms": "mines"}
-GAME_LABELS = {"pocho": "Pocho", "chess": "Chess", "mines": "Minesweeper"}
+GAME_ALIASES = {"pocho": "pocho", "chess": "chess", "4row": "4row", "fourrow": "4row", "four": "4row", "connect4": "4row", "c4": "4row", "minesweeper": "mines", "mines": "mines", "mine": "mines", "ms": "mines"}
+GAME_LABELS = {"pocho": "Pocho", "chess": "Chess", "mines": "Minesweeper", "4row": "4 in a Row"}
 
 
 def is_disabled(game: str, cid: int) -> bool:
@@ -1488,6 +1501,8 @@ def channel_busy(cid: int, game: str = "") -> Optional[str]:
         return "pocho"
     if any(not g.over and g.channel_id == cid for g in chess_unique()):
         return "chess"
+    if any(not g.over and g.channel_id == cid for g in fr_unique()):
+        return "4row"
     sweep_mines()
     if any(g.channel_id == cid for g in mine_games.values()):
         return "mines"
@@ -1680,6 +1695,10 @@ def stats_text(guild_id: int, uid: int) -> str:
     if chess_lines:
         lines.append("\n♟️ **Chess**")
         lines.extend(chess_lines)
+    fr_lines = fr_stats_lines(uid)
+    if fr_lines:
+        lines.append("\n🔴 **4 in a Row**")
+        lines.extend(fr_lines)
     return "\n".join(lines)
 
 
@@ -2086,8 +2105,8 @@ async def race_finish(channel, game: MineGame, final: str, extra: str, interacti
 def winemoji_text(uid: int) -> str:
     def show(game):
         return win_emoji.get(uid, game) or "random"
-    return (f"🎉 Your victory emoji: Minesweeper {show('ms')}, chess {show('chess')}\n"
-            f"Change it: `{PREFIX}winemoji 🦊` (both games), `{PREFIX}winemoji ms 🦊`, `{PREFIX}winemoji chess 🦊`. "
+    return (f"🎉 Your victory emoji: Minesweeper {show('ms')}, chess {show('chess')}, 4 in a Row {show('4row')}\n"
+            f"Change it: `{PREFIX}winemoji 🦊` (all games), `{PREFIX}winemoji ms 🦊`, `{PREFIX}winemoji chess 🦊`, `{PREFIX}winemoji 4row 🦊`. "
             f"`{PREFIX}winemoji random` goes back to a random one.\n"
             f"🤔 Chess bot reaction (added to your typed move while it thinks): {win_emoji.get(uid, 'think') or CHESS_THINKING_EMOJI}\n"
             f"Change it: `{PREFIX}winemoji think 🧠`. `{PREFIX}winemoji think default` resets it.")
@@ -2098,13 +2117,15 @@ def winemoji_command(uid: int, text: str) -> str:
     words = text.split()
     if not words:
         return winemoji_text(uid)
-    games = ["ms", "chess"]
+    games = ["ms", "chess", "4row"]
     if words[0].lower() in ("think", "thinking", "react", "reaction"):
         games, words = ["think"], words[1:]
     elif words[0].lower() in ("ms", "mines", "minesweeper"):
         games, words = ["ms"], words[1:]
     elif words[0].lower() == "chess":
         games, words = ["chess"], words[1:]
+    elif words[0].lower() in ("4row", "fourrow", "c4"):
+        games, words = ["4row"], words[1:]
     if len(words) != 1:
         return f"❌ Try `{PREFIX}winemoji 🦊` or `{PREFIX}winemoji chess random`."
     if words[0].lower() in ("random", "reset", "none", "default"):
@@ -3213,6 +3234,493 @@ async def chess_loop() -> None:
             print("Chess loop error:", type(err).__name__)
 
 
+# ---------------------------------------------------------------- 4 in a Row
+fr_games: dict[int, "fr.FourRowGame"] = {}   # user id -> game (both players point at the same game)
+for _g in fr_store.load():
+    for _u in _g.players:
+        if not ca.is_bot(_u):
+            fr_games[_u] = _g
+
+
+def fr_unique() -> list:
+    return list({id(g): g for g in fr_games.values()}.values())
+
+
+def fr_save() -> None:
+    fr_store.save(fr_unique())
+
+
+def fr_humans(game: "fr.FourRowGame") -> list[int]:
+    return [u for u in game.players if not ca.is_bot(u)]
+
+
+def fr_side(game: "fr.FourRowGame", uid: int) -> str:
+    return f"{fr.COLOR_EMOJI[game.color_of(uid)]} {fr.COLOR_NAMES[game.color_of(uid)]}"
+
+
+def fr_result_text(game: "fr.FourRowGame") -> str:
+    if game.result == "draw":
+        return "It's a draw: the board is full."
+    winner = game.winner
+    loser = game.opponent(winner)
+    side = fr_side(game, winner)
+    if game.reason == "resignation":
+        return f"{who(loser)} resigned. **{side}** ({who(winner)}) wins."
+    if game.reason == "running out of time":
+        return f"{who(loser)} took too long. **{side}** ({who(winner)}) wins."
+    return f"Four in a row! **{side}** ({who(winner)}) wins."
+
+
+def fr_finish(game: "fr.FourRowGame") -> None:
+    for uid in game.players:
+        if fr_games.get(uid) is game:
+            fr_games.pop(uid, None)
+    if not any(ca.is_bot(u) for u in game.players):   # games against the bot never count in stats
+        fr_stats.record(game.red, game.yellow, {"red": "white", "yellow": "black"}.get(game.result, "draw"))
+    fr_save()
+
+
+def fr_new(a: int, b: int, channel_id: int, level: str = "", swap_from=None) -> tuple[Optional[str], Optional["fr.FourRowGame"]]:
+    if a == b:
+        return "❌ You can't play yourself.", None
+    for uid in (a, b):
+        if uid in fr_games:
+            return f"❌ {'You are' if uid == a else f'<@{uid}> is'} already in a 4 in a Row game.", None
+    blocked = channel_block(channel_id, "4row")
+    if blocked:
+        return blocked, None
+    red, yellow = (a, b) if random.random() < 0.5 else (b, a)
+    if swap_from is not None:   # a rematch: the old second player goes first
+        red, yellow = swap_from.yellow, swap_from.red
+    game = fr.FourRowGame(red, yellow, channel_id)
+    game.level = level
+    for uid in fr_humans(game):
+        fr_games[uid] = game
+    fr_save()
+    return None, game
+
+
+def fr_embed(game: "fr.FourRowGame", note: str = "") -> tuple[discord.Embed, discord.File]:
+    if game.over:
+        color = discord.Color.gold() if game.result != "draw" else discord.Color.dark_grey()
+        title = "🔴🟡 Game over"
+    else:
+        color = discord.Color.red() if game.to_move == game.red else discord.Color.gold()
+        title = "🔴🟡 4 in a Row"
+    lines = [f"🔴 {who(game.red)} vs 🟡 {who(game.yellow)}"]
+    if note:
+        lines.append(note)
+    e = discord.Embed(title=title, description="\n".join(lines), color=color)
+    if not game.over:
+        e.add_field(name="To move", value=f"{fr_side(game, game.to_move)} ({who(game.to_move)})", inline=True)
+        e.add_field(name="Move", value=str(len(game.moves) + 1), inline=True)
+    if game.moves:
+        e.add_field(name="Columns played", value=game.move_list(), inline=False)
+    e.set_footer(text="Good game!" if game.over else "Type a column number (1-7) or press a button. Red moves first.")
+    data = fr_render.render(game, game.fill or None)
+    e.set_image(url="attachment://fourrow.png")
+    return e, _file(data, "fourrow.png")
+
+
+async def fr_embed_async(game: "fr.FourRowGame", note: str = "") -> tuple[discord.Embed, discord.File]:
+    return await asyncio.to_thread(fr_embed, game, note)
+
+
+class FrFillView(GuardedView):
+    """After a win: the winner's emoji button (each click fills one more empty hole) and a Rematch button."""
+
+    def __init__(self, game: "fr.FourRowGame", emoji: Optional[str]):
+        super().__init__(timeout=1800)
+        self.game, self.emoji = game, emoji
+        self.cells = [c for c in game.empty_cells() if c not in game.fill]
+        random.shuffle(self.cells)
+        self.total = len(self.cells) + len(game.fill)
+        self.button = None
+        if emoji and self.total:
+            self.button = discord.ui.Button(emoji=emoji, label=f"{len(game.fill)}/{self.total}", style=discord.ButtonStyle.success,
+                                            disabled=not self.cells)
+            self.button.callback = self.click
+            self.add_item(self.button)
+        if fr_humans(game):
+            rematch = discord.ui.Button(label="Rematch", style=discord.ButtonStyle.primary)
+            rematch.callback = self.rematch
+            self.add_item(rematch)
+
+    async def click(self, interaction: discord.Interaction):
+        if interaction.user.id != self.game.winner:
+            return await interaction.response.send_message("Only the winner can use this button.", ephemeral=True)
+        if self.cells:
+            self.game.fill[self.cells.pop()] = self.emoji
+        self.button.label = f"{len(self.game.fill)}/{self.total}"
+        if not self.cells:
+            self.button.disabled = True
+            self.button.label = "All filled 🎉"
+        await interaction.response.defer()
+        embed, file = await fr_embed_async(self.game, self.game.fill_note)
+        await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
+
+    async def rematch(self, interaction: discord.Interaction):
+        game = self.game
+        humans = fr_humans(game)
+        if interaction.user.id not in humans:
+            return await interaction.response.send_message("Only the players can start a rematch.", ephemeral=True)
+        me = interaction.user.id
+        other = game.opponent(me)
+        error, new = fr_new(me, other, game.channel_id, game.level, swap_from=game)
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        self.stop()
+        for item in self.children:
+            item.disabled = True
+        await interaction.response.edit_message(view=self)
+        await fr_after_start(interaction.channel, new, "Rematch! The colors swapped.")
+
+
+class FrBoardView(GuardedView):
+    """Seven column buttons and Resign."""
+
+    def __init__(self, game: "fr.FourRowGame"):
+        super().__init__(timeout=None)
+        self.game = game
+        full = set(range(fr.COLS)) - set(game.open_columns())
+        for c in range(fr.COLS):
+            b = discord.ui.Button(label=str(c + 1), style=discord.ButtonStyle.secondary, row=0 if c < 4 else 1,
+                                  disabled=c in full)
+            b.callback = self._drop(c)
+            self.add_item(b)
+        r = discord.ui.Button(label="Resign", style=discord.ButtonStyle.danger, row=1)
+        r.callback = self.resign
+        self.add_item(r)
+
+    def _drop(self, col: int):
+        async def callback(interaction: discord.Interaction):
+            uid = interaction.user.id
+            if uid not in self.game.players or fr_games.get(uid) is not self.game or self.game.over:
+                return await interaction.response.send_message("This isn't your game.", ephemeral=True)
+            if self.game.to_move != uid:
+                return await interaction.response.send_message("It's not your turn.", ephemeral=True)
+            await fr_play(interaction.channel, uid, col, interaction=interaction)
+        return callback
+
+    async def resign(self, interaction: discord.Interaction):
+        uid = interaction.user.id
+        if uid not in self.game.players or fr_games.get(uid) is not self.game or self.game.over:
+            return await interaction.response.send_message("This isn't your game.", ephemeral=True)
+        await interaction.response.send_message("Really resign? This counts as a loss.", view=FrResignConfirm(self.game), ephemeral=True)
+
+
+class FrResignConfirm(GuardedView):
+    def __init__(self, game: "fr.FourRowGame"):
+        super().__init__(timeout=60)
+        self.game = game
+
+    @discord.ui.button(label="Yes, resign", style=discord.ButtonStyle.danger)
+    async def yes(self, interaction: discord.Interaction, button: discord.ui.Button):
+        error, game, note = fr_resign_action(interaction.user.id)
+        if error:
+            return await interaction.response.edit_message(content=error, view=None)
+        await interaction.response.edit_message(content="You resigned.", view=None)
+        await post_fr(interaction.channel, game, note)
+
+
+def fr_challenge_text(challenger: int, target: Optional[int]) -> str:
+    if target is not None:
+        return f"🔴🟡 <@{challenger}> challenges <@{target}> to 4 in a Row! Colors are picked at random."
+    return f"🔴🟡 <@{challenger}> wants a game of 4 in a Row. Anyone can accept!"
+
+
+class FrChallengeView(GuardedView):
+    def __init__(self, challenger: int, target: Optional[int]):
+        super().__init__(timeout=300)
+        self.challenger, self.target = challenger, target
+
+    @discord.ui.button(label="Accept", style=discord.ButtonStyle.success)
+    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = interaction.user.id
+        if uid == self.challenger:
+            return await interaction.response.send_message("You can't accept your own challenge.", ephemeral=True)
+        if self.target is not None and uid != self.target:
+            return await interaction.response.send_message("This challenge isn't for you.", ephemeral=True)
+        error, game = fr_new(self.challenger, uid, interaction.channel_id)
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        self.stop()
+        await interaction.response.edit_message(content=f"✅ <@{uid}> accepted the challenge!", embed=None, view=None)
+        await fr_after_start(interaction.channel, game, "Game on! Colors were picked at random.")
+
+    @discord.ui.button(label="Decline", style=discord.ButtonStyle.danger)
+    async def decline(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = interaction.user.id
+        if uid not in (self.challenger, self.target):
+            return await interaction.response.send_message("This challenge isn't for you.", ephemeral=True)
+        self.stop()
+        word = "cancelled" if uid == self.challenger else "declined"
+        await interaction.response.edit_message(content=f"Challenge {word}.", embed=None, view=None)
+
+
+async def fr_after_start(channel, game: "fr.FourRowGame", note: str, interaction=None) -> None:
+    """Post a new game's board; if the bot goes first, let it play."""
+    if ca.is_bot(game.to_move):
+        await post_fr(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
+        try:
+            note += "\n" + await fr_bot_move(game)
+        except Exception as err:
+            note_error("4row bot", err)
+        return await post_fr(channel, game, note)
+    await post_fr(channel, game, note, interaction)
+
+
+def fr_move_action(uid: int, col: int) -> tuple[Optional[str], Optional["fr.FourRowGame"], str]:
+    game = fr_games.get(uid)
+    if game is None:
+        return f"You have no 4 in a Row game running. Start one with `{PREFIX}4row @user`.", None, ""
+    try:
+        game.drop(uid, col)
+    except fr.FourRowError as err:
+        return f"❌ {err}", None, ""
+    note = f"{who(uid)} dropped a disc in column **{col + 1}**."
+    if game.over:
+        note += "\n" + fr_result_text(game)
+        fr_finish(game)
+    else:
+        fr_save()
+    return None, game, note
+
+
+def fr_resign_action(uid: int) -> tuple[Optional[str], Optional["fr.FourRowGame"], str]:
+    game = fr_games.get(uid)
+    if game is None:
+        return "You have no 4 in a Row game running.", None, ""
+    try:
+        game.resign(uid)
+    except fr.FourRowError as err:
+        return f"❌ {err}", None, ""
+    note = fr_result_text(game)
+    fr_finish(game)
+    return None, game, note
+
+
+async def post_fr(channel, game: "fr.FourRowGame", note: str = "", interaction=None) -> None:
+    """Show the board at the bottom of the channel (pinging whoever is to move) and drop the old picture."""
+    view = None
+    if game.over and game.result != "draw" and game.winner is not None and not ca.is_bot(game.winner):
+        emoji = win_emoji.get(game.winner, "4row") or mc.pick_emoji()
+        await asyncio.to_thread(mc.load_emoji, emoji)
+        game.fill_note = note + f"\nTap {emoji} to fill the empty holes with it!"
+        note = game.fill_note
+        view = FrFillView(game, emoji)
+    elif game.over:
+        view = FrFillView(game, None)
+    embed, file = await fr_embed_async(game, note)
+    kwargs: dict = dict(embed=embed, file=file, allowed_mentions=discord.AllowedMentions.none())
+    if view is not None:
+        kwargs["view"] = view
+    if not game.over:
+        kwargs["view"] = FrBoardView(game)
+        if not ca.is_bot(game.to_move):
+            kwargs["content"] = f"<@{game.to_move}>"
+            kwargs["allowed_mentions"] = discord.AllowedMentions(users=[discord.Object(game.to_move)])
+    old_channel, old_id = game.msg_channel, game.msg_id
+    if interaction is not None and interaction.response.is_done() is True:
+        sent = await interaction.followup.send(wait=True, **kwargs)
+    elif interaction is not None:
+        await interaction.response.send_message(**kwargs)
+        sent = await interaction.original_response()
+    else:
+        sent = await channel.send(**kwargs)
+    game.msg_id, game.msg_channel = sent.id, getattr(sent.channel, "id", game.channel_id)
+    if old_id and bot_client is not None:
+        try:
+            await bot_client.get_partial_messageable(old_channel).get_partial_message(old_id).delete()
+        except (discord.HTTPException, AttributeError):
+            pass
+
+
+async def fr_bot_move(game: "fr.FourRowGame") -> str:
+    """Let the bot play its disc (searching in a thread so the bot stays responsive). Returns a note."""
+    bot_id = game.to_move
+    level = ca.BOT_IDS[bot_id]
+    game.thinking = True   # the background loop must not start a second search for the same turn
+    try:
+        col = await asyncio.to_thread(fr_ai.choose_column, game, level)
+    finally:
+        game.thinking = False
+    game.drop(bot_id, col)
+    note = f"{ca.bot_name(bot_id)} dropped a disc in column **{col + 1}**."
+    if game.over:
+        note += "\n" + fr_result_text(game)
+        fr_finish(game)
+    else:
+        fr_save()
+    return note
+
+
+async def fr_play(channel, uid: int, col: int, interaction=None, ack=None) -> Optional[str]:
+    mine = fr_games.get(uid)
+    if mine is not None and mine.channel_id != channel.id:
+        return f"Your 4 in a Row game is in <#{mine.channel_id}>. Play your moves there."
+    error, game, note = fr_move_action(uid, col)
+    if error:
+        return error
+    if not game.over and ca.is_bot(game.to_move):
+        if ack is not None:
+            await ack()
+        await post_fr(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
+        try:
+            note += "\n" + await fr_bot_move(game)
+        except Exception as err:
+            note_error("4row bot", err)
+            note += "\n⚠️ The bot hit a problem; it will try again shortly."
+        await post_fr(channel, game, note)
+        return None
+    await post_fr(channel, game, note, interaction)
+    return None
+
+
+async def fr_start_bot(channel, uid: int, level: str, interaction=None) -> Optional[str]:
+    level = level.lower() or "medium"
+    if level not in ca.LEVEL_ID:
+        return f"❌ Pick a level: easy, medium, hard or expert. Example: `{PREFIX}4row bot hard`."
+    error, game = fr_new(uid, ca.LEVEL_ID[level], channel.id, level)
+    if error:
+        return error
+    note = f"Game on! You play {fr_side(game, uid)} against {ca.bot_name(ca.LEVEL_ID[level])}. Games against the bot don't count in stats."
+    await fr_after_start(channel, game, note, interaction)
+    return None
+
+
+async def fr_challenge(channel, uid: int, target: Optional[int], interaction=None) -> Optional[str]:
+    if uid in fr_games:
+        return "❌ You're already in a 4 in a Row game."
+    blocked = channel_block(channel.id, "4row")
+    if blocked:
+        return blocked
+    if target is not None:
+        if target == uid:
+            return "❌ You can't play yourself."
+        if target in fr_games:
+            return f"❌ <@{target}> is already in a 4 in a Row game."
+        if block_message(target):
+            return "❌ They can't play right now."
+        mentions = discord.AllowedMentions(users=[discord.Object(target)])
+    else:
+        mentions = discord.AllowedMentions.none()
+    text, view = fr_challenge_text(uid, target), FrChallengeView(uid, target)
+    if interaction is not None:
+        await interaction.response.send_message(text, view=view, allowed_mentions=mentions)
+    else:
+        await channel.send(text, view=view, allowed_mentions=mentions)
+    return None
+
+
+def fr_stats_lines(uid: int) -> list[str]:
+    e = fr_stats.get(uid)
+    if not (e["wins"] or e["losses"] or e["draws"]):
+        return []
+    return [f"{e['wins']} won, {e['losses']} lost, {e['draws']} drawn"]
+
+
+def fr_board_text() -> str:
+    rows = fr_stats.leaderboard()
+    if not rows:
+        return "**4 in a Row leaderboard**\nNobody has finished a 4 in a Row game yet."
+    lines = [f"{n}. <@{uid}>: {w} win{'s' if w != 1 else ''} ({l} lost, {d} drawn)" for n, (uid, w, l, d) in enumerate(rows, 1)]
+    return "**4 in a Row leaderboard**\n" + "\n".join(lines)
+
+
+async def fr_command(channel, uid: int, arg: str, interaction=None) -> Optional[str]:
+    """`P 4row [@user | bot [level] | resign | board | top | <column>]`. Returns an error text, or None when handled."""
+    word, _, extra = arg.strip().partition(" ")
+    word = word.lower()
+    if word in ("resign", "quit", "forfeit", "board", "show") or word.isdigit():
+        game = fr_games.get(uid)
+        if game is not None and game.channel_id != channel.id:
+            return f"Your 4 in a Row game is in <#{game.channel_id}>. Play it there."
+    if word in ("resign", "quit", "forfeit"):
+        error, game, note = fr_resign_action(uid)
+        if error:
+            return error
+        return await post_fr(channel, game, note, interaction)
+    if word in ("board", "show"):
+        game = fr_games.get(uid)
+        if game is None:
+            return "You have no 4 in a Row game running."
+        return await post_fr(channel, game, "Here's your board again.", interaction)
+    if word in ("top", "lb", "leaderboard"):
+        embeds = info_embeds(fr_board_text())
+        if interaction is not None:
+            await interaction.response.send_message(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
+        else:
+            await channel.send(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
+        return None
+    if word in ("bot", "ai", "computer", "cpu"):
+        return await fr_start_bot(channel, uid, extra.strip().split(" ")[0] if extra.strip() else "", interaction)
+    if word.isdigit():
+        if not 1 <= int(word) <= fr.COLS:
+            return "❌ Pick a column from 1 to 7."
+        return await fr_play(channel, uid, int(word) - 1, interaction)
+    target = None
+    if arg.strip():
+        target = parse_user(arg.split()[0])
+        if target is None:
+            return f"❌ Say who to challenge: `{PREFIX}4row @user`, or `{PREFIX}4row` for an open game."
+    return await fr_challenge(channel, uid, target, interaction)
+
+
+async def fr_bare(message: discord.Message) -> bool:
+    """While it's your turn in a 4 in a Row game in this channel, typing just a number from 1 to 7 plays it."""
+    game = fr_games.get(message.author.id)
+    if game is None or game.over or game.channel_id != message.channel.id or game.to_move != message.author.id:
+        return False
+    text = message.content.strip()
+    if text not in ("1", "2", "3", "4", "5", "6", "7") or block_message(message.author.id):
+        return False
+    async def ack():
+        try:
+            await message.add_reaction(win_emoji.get(message.author.id, "think") or "🔴")
+        except Exception:
+            pass
+    error = await fr_play(message.channel, message.author.id, int(text) - 1, ack=ack)
+    if error:
+        await reply_temp(message, error)
+    else:
+        try:
+            await message.delete()
+        except (discord.HTTPException, AttributeError):
+            pass
+    return True
+
+
+async def fr_loop() -> None:
+    """Restarts a bot turn that was interrupted, and forfeits players who went quiet."""
+    while True:
+        await asyncio.sleep(30)
+        try:
+            for game in fr_unique():
+                if not game.over and ca.is_bot(game.to_move):
+                    if game.thinking:
+                        continue
+                    channel = bot_client.get_channel(game.channel_id) if bot_client is not None else None
+                    if channel is not None:
+                        await post_fr(channel, game, await fr_bot_move(game))
+                    continue
+                if game.forfeit_idle(FR_IDLE_SECONDS):
+                    note = fr_result_text(game)
+                    fr_finish(game)
+                    channel = bot_client.get_channel(game.channel_id) if bot_client is not None else None
+                    if channel is not None:
+                        await post_fr(channel, game, note)
+        except Exception as err:
+            note_error("4row", err)
+            print("4 in a Row loop error:", type(err).__name__)
+
+
+def fr_debug_line() -> str:
+    games = fr_unique()
+    vs_bot = sum(1 for g in games if any(ca.is_bot(u) for u in g.players))
+    return f"4 in a Row: {len(games)} running ({vs_bot} vs bot)   idle forfeit {int(FR_IDLE_SECONDS // 60)} min"
+
+
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
     """Add `uid` to the lobby in this channel. Returns an error message, or None on success."""
     s = sessions.get(channel_id)
@@ -3658,7 +4166,31 @@ async def chess_cmd(interaction: discord.Interaction, action: str, opponent: Opt
         await interaction.response.send_message(error, ephemeral=True)
 
 
-GAME_CHOICES = [app_commands.Choice(name=n, value=v) for n, v in (("Pocho", "pocho"), ("Chess", "chess"), ("Minesweeper", "mines"))]
+@pocho.command(name="fourrow", description="4 in a Row: challenge someone or the bot, drop a disc, resign")
+@app_commands.describe(action="What to do", opponent="Who to challenge (leave empty for an open game)", column="Column from 1 to 7",
+                       level="Bot strength (when playing the bot)")
+@app_commands.choices(action=[
+    app_commands.Choice(name="challenge", value="challenge"), app_commands.Choice(name="play the bot", value="bot"),
+    app_commands.Choice(name="drop a disc", value="move"), app_commands.Choice(name="resign", value="resign"),
+    app_commands.Choice(name="show board", value="board"), app_commands.Choice(name="leaderboard", value="top"),
+])
+@app_commands.choices(level=[app_commands.Choice(name=n, value=n) for n in ("easy", "medium", "hard", "expert")])
+async def fourrow_cmd(interaction: discord.Interaction, action: str, opponent: Optional[discord.User] = None,
+                      column: Optional[app_commands.Range[int, 1, 7]] = None, level: Optional[str] = None):
+    uid = interaction.user.id
+    if action == "challenge":
+        error = await fr_challenge(interaction.channel, uid, opponent.id if opponent else None, interaction)
+    elif action == "bot":
+        error = await fr_start_bot(interaction.channel, uid, level or "", interaction)
+    elif action == "move":
+        error = await fr_play(interaction.channel, uid, (column or 0) - 1, interaction) if column else "❌ Say which column (1 to 7)."
+    else:
+        error = await fr_command(interaction.channel, uid, action, interaction)
+    if error:
+        await interaction.response.send_message(error, ephemeral=True)
+
+
+GAME_CHOICES = [app_commands.Choice(name=n, value=v) for n, v in (("Pocho", "pocho"), ("Chess", "chess"), ("Minesweeper", "mines"), ("4 in a Row", "4row"))]
 
 
 async def game_switch_slash(interaction: discord.Interaction, command: str, game: str, channel):
@@ -3808,7 +4340,7 @@ def match_command(message_or_text, guild_id) -> Optional[tuple[str, str]]:
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
-    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji",
+    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji",
     "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge",
 }
 OWNER_COMMANDS = {
@@ -3975,7 +4507,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}rules`: show the rules\n"
         f"`{PREFIX}commands`: show this list\n"
         f"`{PREFIX}whatsnew`: what changed in the latest update\n"
-        f"`{PREFIX}disable pocho|chess|minesweeper [#channel ...]`, `{PREFIX}enable ...`: server admins turn a game off or on in channels. `{PREFIX}disabled` lists what's off\n"
+        f"`{PREFIX}disable pocho|chess|minesweeper|4row [#channel ...]`, `{PREFIX}enable ...`: server admins turn a game off or on. `{PREFIX}disabled` lists what's off\n"
         "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
         "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
     )
@@ -3993,7 +4525,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}ms settings`: turn chording and chord flagging on or off\n"
         f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same as typing tiles\n"
         f"`{PREFIX}ms quit`: give up and see the mines\n"
-        f"`{PREFIX}winemoji 🦊`: pick the emoji you fill the boards with after winning a Minesweeper race or a chess game (`{PREFIX}winemoji ms 🦊` or `chess` for one game, `random` to reset). `{PREFIX}winemoji think 🧠` picks the reaction the bot adds to your typed chess move while it thinks\n"
+        f"`{PREFIX}winemoji 🦊`: the emoji you fill boards with after a win (`{PREFIX}winemoji ms|chess|4row 🦊` for one game, `random` resets). `{PREFIX}winemoji think 🧠`: the bot's reaction to your typed chess move\n"
         f"`{PREFIX}ms comp @user [easy|medium|hard]`: race a friend, each on your own board; first to clear wins, a mine loses (leave out the user for an open race)\n"
         f"`{PREFIX}lb mines`: fastest times (`{PREFIX}lb mines hard` for another level), `{PREFIX}lb mines wins`: most wins\n"
         "`/pocho mines`: the slash version"
@@ -4003,10 +4535,11 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}move e4` works too\n"
         f"`{PREFIX}timed chess @user`: timed game with your saved settings (default 15 minutes, +15s for a move under 30s)\n"
         f"`{PREFIX}chess timed settings`: menu to change your minutes, seconds and increment any time you're not in a game\n"
-        f"`{PREFIX}chess @user timed 15 30 15`: a one-off timed game (minutes, seconds, increment). A 0 for seconds or increment means no bonus. The Time settings button on the challenge changes it before the game starts\n"
+        f"`{PREFIX}chess @user timed 15 30 15`: a one-off timed game (minutes, seconds, increment; 0 means no bonus)\n"
         f"`{PREFIX}chess bot [easy|medium|hard|expert]`: play against the bot (doesn't count in stats)\n"
         f"`{PREFIX}chess resign`, `{PREFIX}chess draw` (offer or accept), `{PREFIX}chess decline`, `{PREFIX}chess board` (show it again)\n"
-        f"`{PREFIX}lb chess`: most wins. `/pocho chess`: the slash version"
+        f"`{PREFIX}lb chess`: most wins. `/pocho chess`: the slash version\n"
+        f"`{PREFIX}4row @user|bot [level]`: 4 in a Row, then press a column or type 1-7. `{PREFIX}lb 4row`"
         "\n\n**Cosmetics**\n"
         f"`{PREFIX}inv`: your cosmetics. `{PREFIX}equip chess galaxy` / `{PREFIX}unequip chess`: wear or remove one. `{PREFIX}owned`: what you own. Owners and co-owners also have `{PREFIX}share`, `{PREFIX}unshare`, `{PREFIX}purge`, `{PREFIX}access`"
     )
@@ -4034,8 +4567,8 @@ OWNER_HELP = (
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
-    f"`{PREFIX}disable pocho|chess|minesweeper [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
-    f"`{PREFIX}enable pocho|chess|minesweeper [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
+    f"`{PREFIX}disable pocho|chess|minesweeper|4row [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
+    f"`{PREFIX}enable pocho|chess|minesweeper|4row [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
     f"`{PREFIX}servers`: every server the bot is in, with its ID\n"
     f"`{PREFIX}server [id]`: one server's setup: prefix, turned-off games, games running, and the bot's permissions (this server if no ID)\n"
     f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
@@ -4214,6 +4747,10 @@ def server_info_text(guild) -> str:
         if channel_guild_id(g_.channel_id) == gid:
             running.append(f"Chess in <#{g_.channel_id}>: {who(g_.white)} vs {who(g_.black)}" + (", timed" if g_.timed else ""))
             channels.append(g_.channel_id)
+    for f_ in fr_unique():
+        if channel_guild_id(f_.channel_id) == gid:
+            running.append(f"4 in a Row in <#{f_.channel_id}>: {who(f_.red)} vs {who(f_.yellow)}")
+            channels.append(f_.channel_id)
     for m_ in mine_games.values():
         if channel_guild_id(m_.channel_id) == gid:
             running.append(f"Minesweeper in <#{m_.channel_id}>: <@{m_.uid}>")
@@ -4266,6 +4803,7 @@ def debug_text() -> str:
         f"({ranked_n} ranked, {cross} cross-server)",
         f"Ranked queue: {len(queue)} searching",
         chess_debug_line(),
+        fr_debug_line(),
         f"Minesweeper: {len(mine_games)} running   Background loops: "
         + (", ".join(f"{n} {'running' if not t.done() else 'STOPPED'}" for n, t in sorted(loop_tasks.items())) or "none yet"),
         f"Typed commands (Message Content Intent): {'on' if prefix_enabled else 'OFF, slash only'}",
@@ -4374,7 +4912,7 @@ def disabled_text(guild_id: Optional[int], is_owner: bool) -> str:
 
 
 async def handle_game_switch(message: discord.Message, command: str, rest: str) -> None:
-    """`P disable|enable pocho|chess|minesweeper [#channel ...]` for server admins (and the owner), `P disabled` for all."""
+    """`P disable|enable pocho|chess|minesweeper|4row [#channel ...]` for server admins (and the owner), `P disabled` for all."""
     uid = message.author.id
     owner = uid == OWNER_ID or getattr(message, "owner_proxy", False) is True
     gid = getattr(message.guild, "id", None)
@@ -4385,7 +4923,7 @@ async def handle_game_switch(message: discord.Message, command: str, rest: str) 
     words = rest.split()
     game = GAME_ALIASES.get(words[0].lower()) if words else None
     if game is None:
-        return await reply_temp(message, f"❌ Say which game: `{PREFIX}{command} pocho`, `chess` or `minesweeper` (add #channels to pick other channels).")
+        return await reply_temp(message, f"❌ Say which game: `{PREFIX}{command} pocho`, `chess`, `minesweeper` or `4row` (add #channels to pick other channels).")
     cids = [message.channel.id]
     if len(words) > 1:
         cids = []
@@ -4436,6 +4974,8 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             lines.append(f"`{s.channel_id}` {s.where or 'unknown'}: {state}")
         for g in chess_unique():
             lines.append(f"`{g.channel_id}` chess: {who(g.white)} vs {who(g.black)}, move {g.board.fullmove_number}")
+        for g in fr_unique():
+            lines.append(f"`{g.channel_id}` 4row: {who(g.red)} vs {who(g.yellow)}, move {len(g.moves) + 1}")
         if not lines:
             return await say("No games or lobbies are running.")
         return await send_info(message, short_list(lines), "Games and lobbies")
@@ -4647,7 +5187,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
-    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "move", "winemoji",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji",
     "disable", "enable", "timed", "server", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge",
 }
 
@@ -4694,7 +5234,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None  # "stats are cool" is just chat
     if rest and command in ("lb", "leaderboard"):
         words = rest.lower().split()
-        ok = words in (["ranked"], ["rank"], ["r"], ["chess"]) or (
+        ok = words in (["ranked"], ["rank"], ["r"], ["chess"], ["4row"], ["fourrow"]) or (
             words[0] in ("mines", "ms") and len(words) <= 2 and (len(words) == 1 or words[1] in ("easy", "medium", "hard", "wins"))
         )
         if not ok:
@@ -4718,6 +5258,13 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     if command == "timed" and not (rest and rest.lower().split()[0] == "chess" and len(rest.split()) <= 3):
         return None
     if command in ("disable", "enable") and not (rest and rest.lower().split()[0] in GAME_ALIASES and len(rest.split()) <= 11):
+        return None
+    if command in ("4row", "fourrow") and rest and not (
+        (USER_TOKEN.fullmatch(rest.split()[0]) and len(rest.split()) <= 2)
+        or rest.lower() in ("resign", "board", "show", "top", "lb")
+        or (rest.lower().split()[0] in ("bot", "ai") and len(rest.split()) <= 2)
+        or rest in ("1", "2", "3", "4", "5", "6", "7")
+    ):
         return None
     if command == "chess" and rest and not (
         (USER_TOKEN.fullmatch(rest.split()[0]) or rest.lower().split()[0] in ("timed", "settings")) and len(rest.split()) <= 5
@@ -4777,6 +5324,8 @@ async def handle_prefix(message: discord.Message) -> bool:
             text = ranked_leaderboard_text()
         elif rest.lower().split()[:1] == ["chess"]:
             text = chess_board_text()
+        elif rest.lower().split()[:1] in (["4row"], ["fourrow"]):
+            text = fr_board_text()
         elif rest.lower().split()[:1] in (["mines"], ["ms"]):
             level = (rest.lower().split()[1:] or ["easy"])[0]
             if level == "wins":
@@ -4845,6 +5394,10 @@ async def handle_prefix(message: discord.Message) -> bool:
         await message.channel.send(embeds=whatsnew_embeds(whatsnew.ENTRIES[:1]))
     elif command == "chess":
         error = await chess_command(message.channel, uid, rest)
+        if error:
+            await reply_temp(message, error)
+    elif command in ("4row", "fourrow"):
+        error = await fr_command(message.channel, uid, rest)
         if error:
             await reply_temp(message, error)
     elif command == "move":
