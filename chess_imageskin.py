@@ -15,7 +15,9 @@ import chessgame as cg
 IMAGE_SKINS = {"near": "near_art"}
 
 DARK_WASH = (55, 55, 55)
-DARK_ALPHA = 0.86
+DARK_ALPHA = 0.95
+PAPER = (247, 247, 234)   # the picture is faded toward this, so it sits softly behind the pieces
+ART_OPACITY = 0.62
 LAST_TINT = (250, 220, 60)
 LAST_ALPHA = 0.42
 
@@ -27,7 +29,8 @@ def _art(skin: str) -> Image.Image:
     img = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
     side = min(img.size)
     left, top = (img.width - side) // 2, (img.height - side) // 2
-    return img.crop((left, top, left + side, top + side)).resize((size, size), Image.LANCZOS)
+    art = img.crop((left, top, left + side, top + side)).resize((size, size), Image.LANCZOS)
+    return Image.blend(Image.new("RGB", art.size, PAPER), art, ART_OPACITY)
 
 
 def render(skin: str, game: "cg.ChessGame", flipped: bool = False, fill=None) -> bytes:
