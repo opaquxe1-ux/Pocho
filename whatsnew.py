@@ -12,6 +12,18 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "2.2",
+        "title": "Tidier cosmetics and P purge",
+        "sections": [
+            ("🧹 Purge", [
+                "`P purge galaxy` takes access away from everybody at once. Co-owners keep theirs, and owners and co-owners can both use it.",
+            ]),
+            ("🎨 Tidier replies", [
+                "The cosmetic commands (`P equip`, `P share`, `P owned` and the rest) now answer in neat embeds: green when it worked, red when it didn't.",
+            ]),
+        ],
+    },
+    {
         "version": "2.1",
         "title": "Cosmetics and the animated Galaxy chess board",
         "sections": [
