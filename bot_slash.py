@@ -159,4 +159,14 @@ async def profile_slash(interaction: discord.Interaction, user: Optional[discord
     await profile_send(interaction.followup.send, interaction.guild_id or 0, target.id, target.display_name)
 
 
-EXTRA_SLASH = [profile_slash, top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
+@app_commands.command(name="puzzle", description="Today's chess puzzle (mate in 2), answered privately")
+@app_commands.describe(action="Play today's puzzle or see the boards")
+@app_commands.choices(action=[app_commands.Choice(name="today's puzzle", value="play"), app_commands.Choice(name="boards", value="top")])
+async def puzzle_slash(interaction: discord.Interaction, action: Optional[str] = None):
+    if action == "top":
+        return await interaction.response.send_message(embed=info_embeds(puzzle_board_text())[0], allowed_mentions=NO_PINGS)
+    await interaction.response.defer()
+    await puzzle_send(interaction.followup.send)
+
+
+EXTRA_SLASH = [puzzle_slash, profile_slash, top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
