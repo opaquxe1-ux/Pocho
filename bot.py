@@ -4520,7 +4520,7 @@ def commands_text(uid: int) -> str:
         "\n\n**Minesweeper**\n"
         f"`{PREFIX}ms` (or `{PREFIX}mines`): start an easy board. `{PREFIX}ms medium` and `{PREFIX}ms hard` are bigger\n"
         "Then type a tile like `b4` to open it, or `f b4` to flag it. You can send several: `b4 c5 d6`\n"
-        "Chording: type an opened number whose mines are flagged to open the rest around it. `f` on an opened number flags its certain mines\n"
+        "Chording: type an opened number whose mines are flagged to open the rest around it. Chord flagging: `f` on an opened number flags its certain mines\n"
         f"`{PREFIX}ms settings`: turn chording and chord flagging on or off\n"
         f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same as typing tiles\n"
         f"`{PREFIX}ms quit`: give up and see the mines\n"
