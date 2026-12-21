@@ -71,7 +71,8 @@ def _from_custom(token: str) -> Optional[Image.Image]:
         return None
     try:
         url = f"https://cdn.discordapp.com/emojis/{m.group(1)}.png?size=128"
-        with urllib.request.urlopen(url, timeout=6) as resp:  # noqa: S310 (fixed https host, numeric id)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; PochoBot/1.0)"})
+        with urllib.request.urlopen(req, timeout=6) as resp:  # noqa: S310 (fixed https host, numeric id)
             return Image.open(io.BytesIO(resp.read(512 * 1024))).convert("RGBA")
     except Exception:
         return None
