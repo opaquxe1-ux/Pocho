@@ -38,7 +38,7 @@ def history_result(rec: dict, uid: int) -> str:
     return "✅ Won" if rec["result"] == f"p{me}" else "❌ Lost"
 
 
-def history_text(kind: str, uid: int, viewer: int) -> str:
+def game_history_text(kind: str, uid: int, viewer: int) -> str:
     label, emoji = HISTORY_KINDS[kind]
     rows = game_log.for_user(uid, kind, 10)
     whose = "Your" if uid == viewer else f"<@{uid}>'s"
@@ -75,7 +75,7 @@ async def history_command(channel, uid: int, kind: str, word: str, extra: str, i
             target = parse_user(extra.split()[0])
             if target is None:
                 return f"❌ Say whose: `{PREFIX}{kind} history @user`, or leave it empty for yours."
-        embeds = info_embeds(history_text(kind, target, uid))
+        embeds = info_embeds(game_history_text(kind, target, uid))
         await _send_history_reply(channel, interaction, embeds[0])
         return None
     # ---- replay
