@@ -23,8 +23,91 @@ LAST = (255, 214, 64)
 BG = (14, 22, 36)
 TEXT = (220, 230, 245)
 
+K = 4   # ship sprites are drawn this many times bigger, then shrunk, so the edges are smooth
 
-def _board(draw: ImageDraw.ImageDraw, ox: int, oy: int, title: str, game: BattleshipGame, idx: int, show_ships: bool,
+
+def _shade(col, f):
+    return tuple(max(0, min(255, int(v * f))) for v in col)
+
+
+def _sprite(name: str, n: int, sunk: bool) -> Image.Image:
+    """A top-down warship lying left to right (bow on the right), n cells long."""
+    L, H = n * CELL * K, CELL * K
+    im = Image.new("RGBA", (L, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    hull = (96, 108, 122) if not sunk else (52, 54, 60)
+    deck = (136, 148, 160) if not sunk else (70, 72, 78)
+    dark = _shade(hull, 0.6)
+    metal = (58, 66, 78) if not sunk else (36, 38, 44)
+    m = int(H * 0.16)                       # margin above and below the hull
+    top, bot, mid = m, H - m, H // 2
+    stern, bow = int(H * 0.08), L - int(H * 0.06)
+    tip = int(H * 0.42)                     # how long the pointed bow is
+    sub = name == "Submarine"
+    if sub:                                  # a rounded black-grey tube
+        top, bot = int(H * 0.26), int(H * 0.74)
+        d.rounded_rectangle((stern, top, bow, bot), radius=(bot - top) // 2, fill=hull)
+        d.rounded_rectangle((stern + 6 * K, top + 6 * K, bow - 6 * K, bot - 6 * K), radius=(bot - top) // 2, fill=deck)
+        d.line((stern + H // 2, mid, bow - H // 2, mid), fill=dark, width=2 * K)
+    else:
+        poly = [(stern, top + int(H * 0.04)), (bow - tip, top), (bow, mid), (bow - tip, bot), (stern, bot - int(H * 0.04))]
+        d.polygon(poly, fill=hull)
+        inset = 5 * K
+        d.polygon([(stern + inset, top + inset), (bow - tip, top + inset), (bow - inset * 2, mid), (bow - tip, bot - inset),
+                   (stern + inset, bot - inset)], fill=deck)
+
+    def turret(cx, r=0.17):
+        rr = int(H * r)
+        d.ellipse((cx - rr, mid - rr, cx + rr, mid + rr), fill=metal, outline=dark, width=K)
+        d.line((cx, mid, cx + int(rr * 2.1), mid), fill=_shade(metal, 0.7), width=int(H * 0.07))   # the gun barrel
+
+    def tower(cx, w=0.34, h=0.3):
+        w, h = int(H * w), int(H * h)
+        d.rounded_rectangle((cx - w // 2, mid - h // 2, cx + w // 2, mid + h // 2), radius=3 * K, fill=_shade(deck, 1.18),
+                            outline=dark, width=K)
+
+    unit = CELL * K
+    if name == "Carrier":                    # flat flight deck with a runway line, a side island and parked planes
+        d.line((stern + 12 * K, mid, bow - tip - 8 * K, mid), fill=(235, 235, 225) if not sunk else (110, 110, 105), width=K)
+        for i in range(1, n - 1):
+            x = int(unit * (i + 0.2))
+            d.line((x, mid - int(H * 0.2), x + int(H * 0.12), mid - int(H * 0.2)), fill=metal, width=3 * K)
+        tower(int(unit * (n * 0.55)), 0.3, 0.22)
+        im2 = ImageDraw.Draw(im)
+        im2.rectangle((int(unit * (n * 0.55)) - int(H * 0.15), top + 3 * K, int(unit * (n * 0.55)) + int(H * 0.15), top + 9 * K), fill=metal)
+        for x in (unit * 0.9, unit * 1.5, unit * (n - 1.9)):
+            px = int(x)
+            d.polygon([(px, bot - 12 * K), (px + 18 * K, bot - 6 * K), (px, bot - 3 * K - 3 * K)], fill=metal)
+    elif name == "Battleship":               # three big turrets and a bridge
+        turret(int(unit * 0.95)); turret(int(unit * 1.75)); turret(int(unit * (n - 1.15)))
+        tower(int(unit * 2.5), 0.26, 0.34)
+    elif name == "Cruiser":
+        turret(int(unit * 0.9), 0.15); turret(int(unit * (n - 0.9)), 0.15)
+        tower(int(unit * n * 0.5), 0.26, 0.32)
+    elif name == "Submarine":                # conning tower
+        rr = int(H * 0.15)
+        cx = int(unit * n * 0.58)
+        d.ellipse((cx - int(H * 0.28), mid - rr, cx + int(H * 0.28), mid + rr), fill=_shade(hull, 1.25), outline=dark, width=K)
+        d.line((cx + int(H * 0.04), mid, cx + int(H * 0.04), mid - int(H * 0.0)), fill=dark, width=K)
+    else:                                    # Destroyer: one gun, a small bridge
+        turret(int(unit * (n - 0.95)), 0.14)
+        tower(int(unit * 0.8), 0.24, 0.3)
+    if sunk:                                 # a dark smudge so a wreck is obvious
+        d.line((stern + 8 * K, top + 4 * K, bow - tip, bot - 4 * K), fill=(18, 18, 20), width=2 * K)
+    return im.resize((n * CELL, CELL), Image.LANCZOS)
+
+
+def _ship(img: Image.Image, ox: int, oy: int, ship: dict, sunk: bool) -> None:
+    cells = sorted(ship["cells"])
+    spr = _sprite(ship["name"], len(cells), sunk)
+    vertical = len(cells) > 1 and cells[1] - cells[0] == SIZE
+    x, y = ox + (cells[0] % SIZE) * CELL, oy + (cells[0] // SIZE) * CELL
+    if vertical:
+        spr = spr.rotate(-90, expand=True)   # the bow now points down
+    img.paste(spr, (x, y), spr)
+
+
+def _board(img: Image.Image, draw: ImageDraw.ImageDraw, ox: int, oy: int, title: str, game: BattleshipGame, idx: int, show_ships: bool,
            last_cell, font, small) -> None:
     """One sea (the fleet of player idx) with its top-left corner at (ox, oy)."""
     draw.text((ox + SIZE * CELL // 2, oy - 28), title, font=font, fill=TEXT, anchor="mm")
@@ -40,10 +123,7 @@ def _board(draw: ImageDraw.ImageDraw, ox: int, oy: int, title: str, game: Battle
         sunk = ship["name"] in sunk_names
         if not (show_ships or sunk):
             continue
-        cells = sorted(ship["cells"])
-        x0, y0 = ox + (cells[0] % SIZE) * CELL + 3, oy + (cells[0] // SIZE) * CELL + 3
-        x1, y1 = ox + (cells[-1] % SIZE) * CELL + CELL - 4, oy + (cells[-1] // SIZE) * CELL + CELL - 4
-        draw.rounded_rectangle((x0, y0, x1, y1), radius=9, fill=HULL_SUNK if sunk else HULL)
+        _ship(img, ox, oy, ship, sunk)
     hits, misses = game.hits_on(idx), game.misses_on(idx)
     for cell in misses:
         r, c = divmod(cell, SIZE)
@@ -78,7 +158,7 @@ def render_public(game: BattleshipGame, names: tuple[str, str], reveal: bool = F
     shooter = (len(game.moves) - 1) % 2 if game.moves else None   # who fired last (0 or 1): their shot is on the other sea
     for idx in (0, 1):
         ox = MARGIN_L + idx * (SIZE * CELL + 36)
-        _board(d, ox, MARGIN_T, f"{names[idx]}'s waters", game, idx, reveal,
+        _board(img, d, ox, MARGIN_T, f"{names[idx]}'s waters", game, idx, reveal,
                last if shooter is not None and 1 - shooter == idx else None, font, small)
     return _png(img)
 
@@ -91,6 +171,6 @@ def render_fleet(game: BattleshipGame, idx: int, name: str) -> bytes:
     d = ImageDraw.Draw(img)
     shooter = (len(game.moves) - 1) % 2 if game.moves else None
     last = game.moves[-1] if game.moves else None
-    _board(d, MARGIN_L, MARGIN_T, f"Your fleet ({name})", game, idx, True, last if shooter is not None and 1 - shooter == idx else None,
+    _board(img, d, MARGIN_L, MARGIN_T, f"Your fleet ({name})", game, idx, True, last if shooter is not None and 1 - shooter == idx else None,
            cr._font(16, True), cr._font(12, True))
     return _png(img)
