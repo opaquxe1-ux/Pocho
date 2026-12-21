@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "3.3",
+        "title": "Daily chess puzzle",
+        "sections": [
+            ("🧩 P puzzle", [
+                "`P puzzle` (or `/puzzle`) posts today's puzzle: find the one move that forces checkmate in two. Press **Answer** to type your move privately (like `Qh5` or `d1h5`), **Hint** if you're stuck.",
+                "Fewer tries rank higher, and solving on consecutive days builds a streak. `P puzzle top` shows today's solvers and the all-time board. A new puzzle starts every day at midnight UTC.",
+            ]),
+        ],
+    },
+    {
         "version": "3.2",
         "title": "Profile cards",
         "sections": [

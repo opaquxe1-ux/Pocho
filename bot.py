@@ -25,6 +25,7 @@ Environment variables:
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   GAMELOG_FILE   (optional) finished games kept for history and replays (default game_log.json)
   PERIODSTATS_FILE (optional) daily and weekly win counts for the boards (default period_stats.json)
+  PUZZLE_FILE    (optional) who solved the daily puzzles, and streaks (default puzzle_stats.json)
   ERRORS_FILE    (optional) where the saved error log for `P debug` goes (default errors.json)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
@@ -134,7 +135,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"),
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"),
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -1832,6 +1833,7 @@ _include("bot_fourrow")
 _include("bot_minigames")
 _include("bot_history")
 _include("bot_profile")
+_include("bot_puzzle")
 
 
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
@@ -2456,7 +2458,7 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -2725,11 +2727,12 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}disable pocho|chess|minesweeper|4row|ttt|bs [#channel ...]`, `{P}enable ...`: server admins turn a game off or on. `{P}disabled` lists what's off\n"
         f"`{P}prefix`: see or change the command prefix\n"
         f"`{P}profile` (or `{P}profile @user`): a picture card with your results in every game\n"
+        f"`{P}puzzle`: today's chess puzzle (mate in 2). Answer with the button so nobody sees it. `{P}puzzle top`: today's solvers and the all-time board\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}market`: the cosmetics market (coming soon)\n"
         f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
         f"`{P}commands [pocho|ms|chess|4row|ttt|bs|more]`: this help\n"
-        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/top` (daily or weekly boards), `/profile`, `/nuke`, `/commands`, `/whatsnew`"
+        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/top` (daily or weekly boards), `/profile`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -3730,6 +3733,8 @@ async def handle_prefix(message: discord.Message) -> bool:
         await message.channel.send(embed=market_embed())
     elif command == "profile":
         await profile_prefix(message, uid, rest)
+    elif command == "puzzle":
+        await puzzle_prefix(message, uid, rest)
     elif command in ("inv", "inventory"):
         await message.channel.send(embed=cos_inventory_embed(uid))
     elif command == "owned":
