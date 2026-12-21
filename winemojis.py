@@ -12,6 +12,7 @@ CUSTOM = re.compile(r"<(a?):(\w{2,32}):(\d{15,25})>")
 NAME = re.compile(r"[a-z0-9_]{2,20}")
 MAX_BYTES = 256 * 1024
 MAX_PENDING_PER_USER = 3
+MAX_PER_USER = 5      # approved + waiting, per player (the owner has no limit)
 MAX_PENDING = 50
 CDN = "https://cdn.discordapp.com/emojis/{id}.{ext}?size=128"
 
@@ -97,8 +98,14 @@ class WinEmojiLibrary:
     def pending(self) -> list[tuple[int, dict]]:
         return sorted((int(k), v) for k, v in self.data["pending"].items())
 
+    def count_for(self, uid: int) -> int:
+        """How many emojis this player has: approved ones plus the ones waiting for approval."""
+        uid = int(uid)
+        return (sum(1 for e in self.data["approved"].values() if e.get("by") == uid)
+                + sum(1 for r in self.data["pending"].values() if r["by"] == uid))
+
     # ---- changing ----
-    def submit(self, uid: int, name: str, emoji_id: int, animated: bool) -> tuple[Optional[str], Optional[int]]:
+    def submit(self, uid: int, name: str, emoji_id: int, animated: bool, unlimited: bool = False) -> tuple[Optional[str], Optional[int]]:
         """Returns (error, request id)."""
         name = name.lower().strip(":")
         if not NAME.fullmatch(name):
@@ -108,6 +115,8 @@ class WinEmojiLibrary:
         if any(r["emoji_id"] == emoji_id for r in self.data["pending"].values()) or \
                 any(e["source_id"] == emoji_id for e in self.data["approved"].values()):
             return "That emoji has already been submitted.", None
+        if not unlimited and self.count_for(uid) >= MAX_PER_USER:
+            return f"You already have {MAX_PER_USER} community emojis (approved plus waiting). That's the limit per player.", None
         if sum(1 for r in self.data["pending"].values() if r["by"] == uid) >= MAX_PENDING_PER_USER:
             return f"You already have {MAX_PENDING_PER_USER} emojis waiting for approval. Wait for the owner to decide.", None
         if len(self.data["pending"]) >= MAX_PENDING:

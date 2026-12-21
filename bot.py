@@ -2661,24 +2661,29 @@ def commands_text(uid: int) -> str:
 class CommandsView(GuardedView):
     """The menu under `P commands`: pick a page. The person who asked changes the message; anyone else gets the page privately."""
 
+    PAGES = COMMAND_PAGES
+
+    def page_text(self, uid: int, key: str) -> str:
+        return commands_page(uid, key)
+
     def __init__(self, owner_id: int, key: str):
         super().__init__(timeout=600)
         self.owner_id = owner_id
         self.message = None
         select = discord.ui.Select(
             placeholder="Pick a page",
-            options=[discord.SelectOption(label=label, value=k, default=(k == key)) for k, label, _n in COMMAND_PAGES],
+            options=[discord.SelectOption(label=label, value=k, default=(k == key)) for k, label, _n in self.PAGES],
         )
         select.callback = self.pick
         self.add_item(select)
 
     async def pick(self, interaction: discord.Interaction):
         key = interaction.data["values"][0]
-        text = commands_page(interaction.user.id, key)
+        text = self.page_text(interaction.user.id, key)
         embeds = info_embeds(text, None, footer_for(interaction.user))
         if interaction.user.id == self.owner_id:
             self.children[0].options = [
-                discord.SelectOption(label=label, value=k, default=(k == key)) for k, label, _n in COMMAND_PAGES
+                discord.SelectOption(label=label, value=k, default=(k == key)) for k, label, _n in self.PAGES
             ]
             await interaction.response.edit_message(embed=embeds[0], view=self)
         else:
@@ -2823,14 +2828,76 @@ def split_message(text: str, limit: int = 1900) -> list[str]:
     return chunks
 
 
+OWNER_PAGES = [
+    ("mod", "Bans & stats", ("mod", "bans", "ban", "stats")),
+    ("games", "Games & ranked", ("games", "game", "ranked", "elo")),
+    ("emoji", "Emojis & badges", ("emoji", "emojis", "badges", "roles")),
+    ("cos", "Cosmetics", ("cos", "cosmetics", "skins")),
+    ("bot", "Bot & servers", ("bot", "servers", "server", "restart")),
+]
+OWNER_PAGE_OF = {
+    "ban": "mod", "unban": "mod", "blacklist": "mod", "remove": "mod", "bans": "mod", "resetstats": "mod", "addwin": "mod", "addloss": "mod",
+    "games": "games", "end": "games", "skip": "games", "kick": "games", "as": "games", "addelo": "games", "setelo": "games",
+    "addemoji": "emoji", "emojis": "emoji", "give": "emoji", "make": "emoji",
+    "coown": "cos", "share": "cos", "owned": "cos", "purge": "cos",
+}
+
+
+def owner_page_key(word: str) -> Optional[str]:
+    word = word.lower().strip()
+    for key, _label, names in OWNER_PAGES:
+        if word == key or word in names:
+            return key
+    return None
+
+
+def owner_help_page(key: str = "mod") -> str:
+    """One page of the owner help (the lines of OWNER_HELP, grouped by command)."""
+    lines = OWNER_HELP.split("\n")
+    label = next((l for k, l, _n in OWNER_PAGES if k == key), "")
+    prefix = str(PREFIX)
+    picked = []
+    for line in lines[1:]:
+        if not line.startswith("`"):
+            continue
+        word = line[1:].removeprefix(prefix).split()[0].strip("`:,") if line[1:].startswith(prefix) else ""
+        if OWNER_PAGE_OF.get(word, "bot") == key:
+            picked.append(line)
+    pages = ", ".join(f"`{k}`" for k, _l, _n in OWNER_PAGES)
+    body = "\n".join(picked) if picked else "Nothing here."
+    return (f"**Owner commands: {label}**\n{body}\nYou can use a mention or a plain user ID everywhere. "
+            f"Other pages: use the menu, `{PREFIX}oc <page>` ({pages}) or `{PREFIX}oc all` for everything.")
+
+
+class OwnerHelpView(CommandsView):
+    PAGES = OWNER_PAGES
+
+    def page_text(self, uid: int, key: str) -> str:
+        return owner_help_page(key)
+
+
 async def send_owner_help(message, args, say) -> None:
-    """P oc: DM the owner the list. P oc v: post it here. P oc dm @user: DM it to them."""
+    """P oc [page]: DM the owner the list. P oc v [page]: post it here. P oc dm @user: DM it to them. P oc all: everything."""
+    words = [a.lower() for a in args]
+    page = "mod"
+    show_all = False
+    for w in list(words):
+        if w == "all":
+            show_all = True
+            words.remove(w)
+        elif owner_page_key(w) is not None and w not in ("v", "dm"):
+            page = owner_page_key(w)
+            words.remove(w)
+    args = [a for a in args if a.lower() in words]
     mode = args[0].lower() if args else "me"
-    embeds = info_embeds(OWNER_HELP)
+    embeds = info_embeds(OWNER_HELP) if show_all else info_embeds(owner_help_page(page))
     if mode in ("v", "visible", "here", "show"):
         for e in embeds:
             try:
-                await message.channel.send(embed=e)
+                view = None if show_all else OwnerHelpView(message.author.id, page)
+                sent = await message.channel.send(embed=e, view=view) if view else await message.channel.send(embed=e)
+                if view:
+                    view.message = sent
             except discord.HTTPException:
                 pass
         return
@@ -2852,7 +2919,11 @@ async def send_owner_help(message, args, say) -> None:
         else:
             return await say("❌ The bot isn't ready yet.")
         for e in embeds:
-            await user.send(embed=e)
+            if show_all:
+                await user.send(embed=e)
+            else:
+                view = OwnerHelpView(target, page)
+                view.message = await user.send(embed=e, view=view)
     except discord.HTTPException:
         return await say(
             "❌ I couldn't DM that person. They need DMs from server members turned on, "

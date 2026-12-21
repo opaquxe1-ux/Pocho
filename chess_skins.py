@@ -35,6 +35,18 @@ THEMES = {
     "tester": dict(noise=((6, 10, 18), (16, 26, 40)), lift=(16, 22, 34), glow=((90, 255, 170), (255, 110, 200)),
                    white=((226, 255, 238), (8, 56, 40)), black=((24, 10, 34), (255, 128, 214)),
                    hl=(80, 200, 255), hl_edge=(130, 225, 255), label=(110, 200, 160), fx="console"),
+    "lava": dict(noise=((28, 5, 2), (150, 38, 6)), lift=(70, 24, 6), glow=((255, 170, 60), (255, 84, 30)),
+                 white=((255, 240, 200), (96, 22, 0)), black=((40, 8, 4), (255, 150, 70)),
+                 hl=(255, 120, 30), hl_edge=(255, 185, 90), label=(255, 165, 95), fx="embers"),
+    "neon": dict(noise=((8, 4, 26), (44, 10, 86)), lift=(34, 14, 66), glow=((255, 70, 200), (70, 230, 255)),
+                 white=((255, 232, 250), (96, 0, 74)), black=((14, 6, 38), (96, 240, 255)),
+                 hl=(255, 60, 200), hl_edge=(255, 150, 232), label=(232, 126, 244), fx="grid"),
+    "sakura": dict(noise=((62, 22, 38), (192, 102, 132)), lift=(74, 44, 54), glow=((255, 205, 224), (255, 140, 182)),
+                   white=((255, 247, 249), (150, 52, 92)), black=((72, 22, 50), (255, 192, 216)),
+                   hl=(255, 150, 190), hl_edge=(255, 205, 228), label=(255, 192, 212), fx="petals"),
+    "ice": dict(noise=((6, 24, 46), (72, 142, 192)), lift=(62, 92, 122), glow=((192, 242, 255), (120, 202, 255)),
+                white=((240, 252, 255), (20, 72, 112)), black=((10, 34, 68), (172, 232, 255)),
+                hl=(120, 222, 255), hl_edge=(192, 242, 255), label=(172, 216, 242), fx="snow"),
 }
 
 _cache: "collections.OrderedDict" = collections.OrderedDict()
@@ -156,6 +168,9 @@ def _skin_gif(skin: str, game, flipped: bool, fill) -> bytes:
     rain_rng = random.Random(5)
     rain = [(8 + c * 16.5 + rain_rng.uniform(-3, 3), rain_rng.random(), rain_rng.choice((1, 1, 2)),
              [rain_rng.choice("01") for _ in range(5)]) for c in range(BOARD // 16)]
+    sp_rng = random.Random(21)
+    specks = [(sp_rng.uniform(4, BOARD - 4), sp_rng.random(), sp_rng.choice((1, 1, 2)), sp_rng.choice((1, 2, 3)), sp_rng.random())
+              for _ in range(46)]
     bit_font = cr._font(13, True)
     log_font = _mono(11)
     tip_font = _mono(14)
@@ -191,6 +206,39 @@ def _skin_gif(skin: str, game, flipped: bool, fill) -> bytes:
                     od.text((col_x + 46, y), msg_, font=log_font, fill=(170, 200, 190, 42))
             for ly in range(TOP, TOP + BOARD, 4):
                 od.line((LEFT, ly, LEFT + BOARD, ly), fill=(0, 0, 0, 34))
+        elif theme["fx"] in ("embers", "petals", "snow"):   # specks drifting across the board (whole loops, so the GIF repeats cleanly)
+            for px, off, sp, size, ph in specks:
+                if theme["fx"] == "embers":
+                    k = 1 - ((t * sp + off) % 1.0)
+                    x = LEFT + px + 9 * math.sin(2 * math.pi * (t * sp + ph))
+                    y = TOP + k * (BOARD + 16) - 8
+                    a = int(230 * min(1.0, k * 2.2) * (0.55 + 0.45 * math.sin(2 * math.pi * (t * 2 + ph))))
+                    r = 0.8 + size * 0.5
+                    col = (255, 150 + int(90 * k), 40)
+                    od.ellipse((x - r, y - r, x + r, y + r), fill=col + (max(a, 25),))
+                elif theme["fx"] == "snow":
+                    k = (t * sp + off) % 1.0
+                    x = LEFT + px + 6 * math.sin(2 * math.pi * (t * sp + ph))
+                    y = TOP + k * (BOARD + 16) - 8
+                    r = 0.9 + size * 0.5
+                    od.ellipse((x - r, y - r, x + r, y + r), fill=(235, 248, 255, 215))
+                else:
+                    k = (t * sp + off) % 1.0
+                    x = LEFT + px + 14 * math.sin(2 * math.pi * (t * sp + ph))
+                    y = TOP + k * (BOARD + 16) - 8
+                    ang = 2 * math.pi * (t * sp * 2 + ph)
+                    w, h = 3 + size, 1.6 + size * 0.5
+                    dx, dy = math.cos(ang) * w, math.sin(ang) * h
+                    od.ellipse((x - abs(dx) - 1, y - abs(dy) - 1, x + abs(dx) + 1, y + abs(dy) + 1), fill=(255, 190, 212, 200))
+        elif theme["fx"] == "grid":   # a glowing neon grid with a light bar sweeping down
+            glow_a = int(46 + 26 * (math.sin(t * 2 * math.pi) + 1) / 2)
+            for j in range(9):
+                od.line((LEFT + j * TILE, TOP, LEFT + j * TILE, TOP + BOARD), fill=(255, 80, 210, glow_a), width=1)
+                od.line((LEFT, TOP + j * TILE, LEFT + BOARD, TOP + j * TILE), fill=(80, 230, 255, glow_a), width=1)
+            sy = TOP + t * BOARD
+            for dy_, al in ((0, 70), (-3, 40), (3, 40), (-7, 18), (7, 18)):
+                if TOP <= sy + dy_ <= TOP + BOARD:
+                    od.line((LEFT, sy + dy_, LEFT + BOARD, sy + dy_), fill=(255, 120, 230, al), width=2)
         else:   # "rain": columns of 0s and 1s falling, like a terminal
             for col, off, sp, bits in rain:
                 for row in range(5):

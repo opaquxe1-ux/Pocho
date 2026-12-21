@@ -20,21 +20,21 @@ async def main():
     assert len(bot.split_message(full)) >= 1 and "\n".join(bot.split_message(full)) == full and all(len(p) <= 1900 for p in bot.split_message(full))
     assert len(bot.split_message("x\n" * 3000)) > 1 and all(len(p) <= 1900 for p in bot.split_message("x\n" * 3000))
     # P oc and P owner commands and P owner -> DM the owner, nothing public except the confirmation
-    for t in ["p oc", "p owner commands", "p owner", "P OC", "P OC dm"]:
+    for t in ["p oc all", "p owner commands all", "P OC all", "P OC dm all"]:
         m = msg(t); await bot.handle_prefix(m)
         sent = "".join(etext(c) for c in m.author.send.call_args_list); assert sent.replace("\n","").replace(" ","")[:200] == ("Owner commands\n"+full.split("\n",1)[1]).replace("\n","").replace(" ","")[:200] and "Owner commands" in sent and bot.OWNER_HELP.split("\n")[-1] in sent, t
         assert "Sent to your DMs" in said(m) and "Owner commands" not in said(m)
     # P oc v -> shown in the channel for everyone (no mention-reply, no auto delete)
-    for t in ["p oc v", "p owner commands v"]:
+    for t in ["p oc v all", "p owner commands v all"]:
         m = msg(t); await bot.handle_prefix(m)
         assert "Owner commands" in "".join(etext(c) for c in m.channel.send.call_args_list) and bot.OWNER_HELP.split("\n")[-1] in "".join(etext(c) for c in m.channel.send.call_args_list) and not m.author.send.await_count
         assert "delete_after" not in m.channel.send.call_args.kwargs
     # P oc dm @user -> to that user
     target = MagicMock(); target.send = AsyncMock(); c = MagicMock(); c.fetch_user = AsyncMock(return_value=target); bot.bot_client = c
-    m = msg("p oc dm <@333333333333333333>"); await bot.handle_prefix(m)
+    m = msg("p oc dm all <@333333333333333333>"); await bot.handle_prefix(m)
     c.fetch_user.assert_awaited_with(333333333333333333); assert bot.OWNER_HELP.split("\n")[-1] in "".join(etext(x) for x in target.send.call_args_list)
     assert "Sent to <@333333333333333333>'s DMs" in said(m) and not m.author.send.await_count
-    m = msg("p oc dm 333333333333333333"); await bot.handle_prefix(m); assert c.fetch_user.await_count == 2
+    m = msg("p oc dm all 333333333333333333"); await bot.handle_prefix(m); assert c.fetch_user.await_count == 2
     # failures
     target.send = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403, reason="x"), "closed"))
     m = msg("p oc dm <@333333333333333333>"); await bot.handle_prefix(m); assert "couldn't DM" in said(m)
