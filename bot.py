@@ -1499,6 +1499,28 @@ def disabled_list() -> list[tuple[str, int]]:
     return sorted(out)
 
 
+def end_other_games(cid: int) -> str:
+    """Owner tool: quietly end the chess, 4 in a Row or Minesweeper game(s) in a channel (no stats are recorded).
+    Returns what was ended, like "chess", or "" when there was nothing."""
+    ended = []
+    for g in [g for g in chess_unique() if g.channel_id == cid and not g.over]:
+        for u in g.players:
+            if chess_games.get(u) is g:
+                chess_games.pop(u, None)
+        chess_save()
+        ended.append("chess")
+    for g in [g for g in fr_unique() if g.channel_id == cid and not g.over]:
+        for u in g.players:
+            if fr_games.get(u) is g:
+                fr_games.pop(u, None)
+        fr_save()
+        ended.append("4 in a Row")
+    for g in [g for g in mine_games.values() if g.channel_id == cid]:
+        drop_mine_game(g)
+        ended.append("Minesweeper")
+    return " and ".join(dict.fromkeys(ended))
+
+
 def channel_busy(cid: int, game: str = "") -> Optional[str]:
     """Which game is using this channel right now (only one at a time), or None.
     Players searching for a ranked match from here count too, except when it's more Pocho players joining them."""
@@ -5181,9 +5203,11 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             lines.append(f"`{g.channel_id}` chess: {who(g.white)} vs {who(g.black)}, move {g.board.fullmove_number}")
         for g in fr_unique():
             lines.append(f"`{g.channel_id}` 4row: {who(g.red)} vs {who(g.yellow)}, move {len(g.moves) + 1}")
+        for m_ in mine_games.values():
+            lines.append(f"`{m_.channel_id}` minesweeper: <@{m_.uid}>")
         if not lines:
             return await say("No games or lobbies are running.")
-        return await send_info(message, short_list(lines), "Games and lobbies")
+        return await send_info(message, short_list(lines) + f"\n\nEnd any of these with `{PREFIX}end <channel id>`.", "Games and lobbies")
 
     if command == "as":
         target = parse_user(tokens[0]) if tokens else None
@@ -5660,7 +5684,9 @@ async def handle_prefix(message: discord.Message) -> bool:
     elif command == "end":
         target = int(rest) if (uid == OWNER_ID and rest.isdigit()) else cid
         s = sessions.get(target)
-        if s is None:
+        if s is None and uid == OWNER_ID and (other := end_other_games(target)):
+            await reply_temp(message, f"✅ Ended {other} in <#{target}>. It didn't count in anyone's stats.")
+        elif s is None:
             await reply_temp(message, "There's no Pocho lobby or game there." if target != cid else "There's no Pocho lobby or game here.")
         elif s.cross and uid != OWNER_ID and not (getattr(message, "owner_proxy", False) is True):
             await reply_temp(message, f"A cross-server match can't be ended from one server. Leave it with `{PREFIX}leave`.")
