@@ -4,6 +4,7 @@
 
 import battleship as bsl
 import battleship_render as bsr
+import tictactoe_render as ttr
 import tictactoe as tt
 import twoplayer as tp
 
@@ -437,12 +438,11 @@ class TttBoardView(GuardedView):
         self.kit, self.game = kit, game
         for i in range(9):
             mark = game.cells[i]
-            if mark:
-                b = discord.ui.Button(emoji=tt.MARK[mark], style=discord.ButtonStyle.success if i in game.win_cells else
-                                      (discord.ButtonStyle.danger if mark == 1 else discord.ButtonStyle.primary),
-                                      row=i // 3, disabled=True)
+            if mark:   # taken cells: one calm grey look; the winning three turn green
+                b = discord.ui.Button(emoji=tt.MARK[mark], row=i // 3, disabled=True,
+                                      style=discord.ButtonStyle.success if i in game.win_cells else discord.ButtonStyle.secondary)
             else:
-                b = discord.ui.Button(label=str(i + 1), style=discord.ButtonStyle.secondary, row=i // 3, disabled=game.over)
+                b = discord.ui.Button(label=str(i + 1), style=discord.ButtonStyle.primary, row=i // 3, disabled=game.over)
                 b.callback = self._press(i)
             self.add_item(b)
         if game.over:
@@ -516,8 +516,10 @@ class TttKit(MiniKit):
         e = discord.Embed(title=title, description="\n".join(lines), color=color)
         if not game.over:
             e.add_field(name="To move", value=f"{self.side(game, game.to_move)} ({who(game.to_move)})", inline=True)
-        e.set_footer(text="Good game!" if game.over else "Press a cell or type its number (1-9). ❌ moves first.")
-        return e, []
+        e.set_footer(text="Good game!" if game.over else "Press a number or type it (1-9). ❌ moves first.")
+        data = ttr.render_cells(game.cells, game.win_cells or None, game.last_cell, numbers=not game.over)
+        e.set_image(url="attachment://tictactoe.png")
+        return e, [_file(data, "tictactoe.png")]
 
     def view_for(self, game):
         return TttBoardView(self, game)
