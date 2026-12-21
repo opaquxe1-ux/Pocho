@@ -14,6 +14,7 @@ Environment variables:
   RESTART_FILE   (optional) where a pending restart is remembered (default restart.json)
   MINES_FILE     (optional) Minesweeper stats (default mines.json)
   MINES_SETTINGS_FILE (optional) Minesweeper settings per player (default mines_settings.json)
+  WINEMOJI_LIBRARY_FILE (optional) Approved and waiting community victory emojis (default winemoji_library.json)
   WINEMOJI_FILE (optional) Each player's chosen victory emoji (default winemoji.json)
   COSMETICS_FILE (optional) Who owns, shares and wears which cosmetics (default cosmetics.json)
   CHESS_FILE / CHESS_STATS_FILE / CHESS_SETTINGS_FILE (optional) chess games in progress / stats / saved timed settings
@@ -54,6 +55,7 @@ import chess_skins as skins
 import cosmetics as cos
 import chess_ai as ca
 import fourrow as fr
+import winemojis as wl
 import fourrow_ai as fr_ai
 import fourrow_render as fr_render
 import whatsnew
@@ -104,6 +106,7 @@ CHESS_STATS_PATH = os.environ.get("CHESS_STATS_FILE", "chess_stats.json")
 CHESS_SETTINGS_PATH = os.environ.get("CHESS_SETTINGS_FILE", "chess_settings.json")
 WINEMOJI_PATH = os.environ.get("WINEMOJI_FILE", "winemoji.json")
 COSMETICS_PATH = os.environ.get("COSMETICS_FILE", "cosmetics.json")
+WINEMOJI_LIB_PATH = os.environ.get("WINEMOJI_LIBRARY_FILE", "winemoji_library.json")
 FOURROW_PATH = os.environ.get("FOURROW_FILE", "fourrow_games.json")
 FOURROW_STATS_PATH = os.environ.get("FOURROW_STATS_FILE", "fourrow_stats.json")
 FR_IDLE_SECONDS = float(os.environ.get("FOURROW_IDLE_MINUTES", "30")) * 60
@@ -115,7 +118,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH],
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH],
 )
 if backup.enabled:  # bring back files the host lost, before they are read below
     try:
@@ -141,6 +144,7 @@ fr_stats = cg.ChessStats(FOURROW_STATS_PATH)
 chess_stats = cg.ChessStats(CHESS_STATS_PATH)
 chess_settings = cg.ChessSettings(CHESS_SETTINGS_PATH)
 win_emoji = mc.WinEmoji(WINEMOJI_PATH)
+wm_lib = wl.WinEmojiLibrary(WINEMOJI_LIB_PATH)
 cosmetic_store = cos.Cosmetics(COSMETICS_PATH, OWNER_ID, has_badge=lambda badge, uid: roles.has(badge, uid))
 active = ActiveStore(os.environ.get("ACTIVE_FILE", "active_games.json"))
 roles = Roles(ROLES_PATH)
@@ -2109,7 +2113,8 @@ def winemoji_text(uid: int) -> str:
             f"Change it: `{PREFIX}winemoji 🦊` (all games), `{PREFIX}winemoji ms 🦊`, `{PREFIX}winemoji chess 🦊`, `{PREFIX}winemoji 4row 🦊`. "
             f"`{PREFIX}winemoji random` goes back to a random one.\n"
             f"🤔 Chess bot reaction (added to your typed move while it thinks): {win_emoji.get(uid, 'think') or CHESS_THINKING_EMOJI}\n"
-            f"Change it: `{PREFIX}winemoji think 🧠`. `{PREFIX}winemoji think default` resets it.")
+            f"Change it: `{PREFIX}winemoji think 🧠`. `{PREFIX}winemoji think default` resets it.\n"
+            f"✨ Community emojis: `{PREFIX}winemoji list`, then `{PREFIX}winemoji <name>`. Submit your own: `{PREFIX}winemoji submit <custom emoji> name` (the owner approves it).")
 
 
 def winemoji_command(uid: int, text: str) -> str:
@@ -2130,13 +2135,180 @@ def winemoji_command(uid: int, text: str) -> str:
         return f"❌ Try `{PREFIX}winemoji 🦊` or `{PREFIX}winemoji chess random`."
     if words[0].lower() in ("random", "reset", "none", "default"):
         emoji = None
+    elif wm_lib.token(words[0]) is not None:   # an approved community emoji, by name
+        emoji = wm_lib.token(words[0])
+    elif wl.parse_custom(words[0]) is not None:
+        if words[0] not in wm_lib.approved_tokens() and uid != OWNER_ID:
+            return (f"❌ That custom emoji isn't approved yet. Submit it with `{PREFIX}winemoji submit {words[0]} name` "
+                    f"and the owner will review it. `{PREFIX}winemoji list` shows the approved ones.")
+        emoji = words[0]
     else:
         emoji = mc.clean_emoji(words[0])
         if emoji is None:
-            return "❌ Send exactly one emoji, like 🦊 or 🇵🇰. Custom server emojis can't be used."
+            return (f"❌ Send one emoji like 🦊 or 🇵🇰, or the name of an approved one (`{PREFIX}winemoji list`). "
+                    f"Want your own custom emoji? `{PREFIX}winemoji submit <emoji> name`.")
     for g in games:
         win_emoji.set(uid, g, emoji)
     return "✅ Done.\n" + winemoji_text(uid)
+
+
+WM_REVIEW_COLOR = discord.Color.orange()
+
+
+def wm_request_embed(rid: int, req: dict, note: str = "") -> tuple[discord.Embed, str]:
+    e = discord.Embed(title=f"Winemoji request #{rid}", color=WM_REVIEW_COLOR,
+                      description=f"<@{req['by']}> wants **{req['name']}** as a victory emoji.\n"
+                                  f"Source emoji ID `{req['emoji_id']}`" + (" (animated, shown as a still)" if req["animated"] else "") + (f"\n{note}" if note else ""))
+    e.set_image(url="attachment://emoji.png")
+    return e, f"`{PREFIX}winemoji approve {rid}` or `{PREFIX}winemoji reject {rid}`"
+
+
+async def wm_approve(rid: int) -> str:
+    """Add the requested emoji to the bot and make it pickable. Returns a message for the owner."""
+    req = wm_lib.request(rid)
+    if req is None:
+        return f"❌ There's no waiting request #{rid}."
+    if bot_client is None:
+        return "❌ The bot isn't ready yet."
+    try:
+        data = await asyncio.to_thread(wl.fetch_image, req["emoji_id"], req["animated"])
+        created = await bot_client.create_application_emoji(name=f"win_{req['name']}", image=data)
+    except ValueError as err:
+        return f"❌ {err}"
+    except discord.HTTPException as err:
+        return f"❌ Discord said no: {err.text or err}"
+    token = f"<{'a' if created.animated else ''}:{created.name}:{created.id}>"
+    wm_lib.approve(rid, token, created.id)
+    await load_custom_emojis(bot_client)
+    await wm_tell(req["by"], f"✅ Your victory emoji **{req['name']}** was approved! Use it with `{PREFIX}winemoji {req['name']}`. {token}")
+    return f"✅ Approved **{req['name']}** {token}. Everyone can use it with `{PREFIX}winemoji {req['name']}`."
+
+
+async def wm_reject(rid: int) -> str:
+    req = wm_lib.reject(rid)
+    if req is None:
+        return f"❌ There's no waiting request #{rid}."
+    await wm_tell(req["by"], f"Your victory emoji request **{req['name']}** wasn't approved.")
+    return f"🗑️ Rejected request #{rid} ({req['name']})."
+
+
+async def wm_tell(uid: int, text: str) -> None:
+    """Best-effort private message (people can have DMs closed)."""
+    if bot_client is None:
+        return
+    try:
+        user = await bot_client.fetch_user(uid)
+        await user.send(text, allowed_mentions=NO_PINGS)
+    except (discord.HTTPException, AttributeError):
+        pass
+
+
+class WmReviewView(GuardedView):
+    def __init__(self, rid: int):
+        super().__init__(timeout=None)
+        self.rid = rid
+
+    async def _check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != OWNER_ID:
+            await interaction.response.send_message("Only the owner can decide this.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Approve", style=discord.ButtonStyle.success)
+    async def approve(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self._check(interaction):
+            return
+        await interaction.response.defer()
+        text = await wm_approve(self.rid)
+        await interaction.edit_original_response(content=text, view=None)
+
+    @discord.ui.button(label="Reject", style=discord.ButtonStyle.danger)
+    async def reject(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self._check(interaction):
+            return
+        await interaction.response.defer()
+        text = await wm_reject(self.rid)
+        await interaction.edit_original_response(content=text, view=None)
+
+
+async def wm_notify_owner(rid: int, req: dict, data: bytes) -> bool:
+    """Send the owner the picture with Approve / Reject buttons. False if their DMs are closed."""
+    if bot_client is None:
+        return False
+    embed, footer = wm_request_embed(rid, req)
+    try:
+        owner = await bot_client.fetch_user(OWNER_ID)
+        await owner.send(content=footer, embed=embed, file=_file(data, "emoji.png"), view=WmReviewView(rid), allowed_mentions=NO_PINGS)
+        return True
+    except (discord.HTTPException, AttributeError):
+        return False
+
+
+def wm_list_text() -> str:
+    names = wm_lib.names()
+    if not names:
+        return "No community victory emojis yet. Submit one: `winemoji submit <custom emoji> name`."
+    return "\n".join(f"{wm_lib.token(n)} `{n}`" for n in names)
+
+
+async def winemoji_async(message: discord.Message, uid: int, rest: str) -> None:
+    """`P winemoji ...`: the sync picker, plus submit / list for everyone and requests / approve / reject / remove for the owner."""
+    words = rest.split()
+    word = words[0].lower() if words else ""
+    owner = uid == OWNER_ID
+
+    async def say(text: str) -> None:
+        await message.channel.send(text, allowed_mentions=NO_PINGS)
+
+    if word in ("list", "emojis", "community"):
+        return await send_info(message, wm_list_text(), "Community victory emojis")
+    if word in ("submit", "suggest", "request"):
+        if len(words) < 2 or wl.parse_custom(words[1]) is None:
+            return await say(f"❌ Paste a custom emoji and give it a name: `{PREFIX}winemoji submit <:fox:123456789012345678> fox`. "
+                             "The owner reviews it before anyone can use it.")
+        animated, src_name, src_id = wl.parse_custom(words[1])
+        name = (words[2] if len(words) > 2 else src_name).lower()
+        error, rid = wm_lib.submit(uid, name, src_id, animated)
+        if error:
+            return await say(f"❌ {error}")
+        req = wm_lib.request(rid)
+        try:
+            data = await asyncio.to_thread(wl.fetch_image, src_id, animated)
+        except ValueError as err:
+            wm_lib.reject(rid)
+            return await say(f"❌ {err}")
+        delivered = await wm_notify_owner(rid, req, data)
+        return await say(f"📨 Sent **{name}** to the owner for approval (request #{rid})."
+                         + ("" if delivered else " The owner will see it in their request list."))
+    if word in ("requests", "pending", "approve", "reject", "remove", "delete"):
+        if not owner:
+            return await say("❌ Only the owner can do that.")
+        if word in ("requests", "pending"):
+            rows = [f"#{rid} **{r['name']}** by <@{r['by']}>: `{PREFIX}winemoji approve {rid}` / `reject {rid}`" for rid, r in wm_lib.pending()]
+            return await send_info(message, "\n".join(rows) if rows else "No requests are waiting.", "Winemoji requests")
+        if len(words) < 2:
+            return await say(f"❌ Say which one: `{PREFIX}winemoji {word} <number or name>`.")
+        if word in ("approve", "reject"):
+            if not words[1].isdigit():
+                return await say("❌ Give the request number from `winemoji requests`.")
+            return await say(await (wm_approve if word == "approve" else wm_reject)(int(words[1])))
+        entry = wm_lib.remove(words[1])
+        if entry is None:
+            return await say("❌ There's no approved emoji with that name.")
+        for u, games in list(win_emoji.data.items()):   # nobody keeps a victory emoji that no longer exists
+            for game, value in list(games.items()):
+                if value == entry["token"]:
+                    win_emoji.set(int(u), game, None)
+        try:
+            if bot_client is not None:
+                for e in await bot_client.fetch_application_emojis():
+                    if e.id == entry["id"]:
+                        await e.delete()
+                await load_custom_emojis(bot_client)
+        except discord.HTTPException:
+            pass
+        return await say(f"🗑️ Removed **{words[1].lower()}**.")
+    await say(winemoji_command(uid, rest))
 
 
 # ---------------------------------------------------------------------------
@@ -5375,7 +5547,7 @@ async def handle_prefix(message: discord.Message) -> bool:
             if error:
                 await reply_temp(message, error)
     elif command == "winemoji":
-        await message.channel.send(winemoji_command(uid, rest))
+        await winemoji_async(message, uid, rest)
     elif command in ("inv", "inventory"):
         await message.channel.send(embed=cos_inventory_embed(uid))
     elif command == "owned":
