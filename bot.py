@@ -2220,7 +2220,7 @@ class WmReviewView(GuardedView):
             return
         await interaction.response.defer()
         text = await wm_approve(self.rid)
-        await interaction.edit_original_response(content=text, view=None)
+        await interaction.edit_original_response(content=None, embed=wm_reply_embed(text), view=None)
 
     @discord.ui.button(label="Reject", style=discord.ButtonStyle.danger)
     async def reject(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2228,7 +2228,7 @@ class WmReviewView(GuardedView):
             return
         await interaction.response.defer()
         text = await wm_reject(self.rid)
-        await interaction.edit_original_response(content=text, view=None)
+        await interaction.edit_original_response(content=None, embed=wm_reply_embed(text), view=None)
 
 
 async def wm_notify_owner(rid: int, req: dict, data: bytes) -> bool:
@@ -2242,6 +2242,14 @@ async def wm_notify_owner(rid: int, req: dict, data: bytes) -> bool:
         return True
     except (discord.HTTPException, AttributeError):
         return False
+
+
+def wm_reply_embed(text: str) -> discord.Embed:
+    """A winemoji answer as an embed: red for errors, green when something worked, blurple for plain info."""
+    first = text.lstrip()[:2]
+    color = discord.Color.red() if first.startswith("❌") else \
+        discord.Color.green() if first[:1] in ("✅", "📨", "🗑") else discord.Color.blurple()
+    return discord.Embed(title="🎉 Victory emoji", description=text[:4000], color=color)
 
 
 def wm_list_text() -> str:
@@ -2258,7 +2266,7 @@ async def winemoji_async(message: discord.Message, uid: int, rest: str) -> None:
     owner = uid == OWNER_ID
 
     async def say(text: str) -> None:
-        await message.channel.send(text, allowed_mentions=NO_PINGS)
+        await message.channel.send(embed=wm_reply_embed(text), allowed_mentions=NO_PINGS)
 
     if word in ("list", "emojis", "community"):
         return await send_info(message, wm_list_text(), "Community victory emojis")
