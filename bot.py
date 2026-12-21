@@ -1443,6 +1443,12 @@ async def announce_back_online(client: discord.Client) -> None:
         await post_whatsnew(channel)
 
 
+def market_embed() -> discord.Embed:
+    """P market: the cosmetics market isn't open yet."""
+    return discord.Embed(title="🛒 Market", description="**Coming soon!** A market for cosmetics is on its way. Keep an eye on "
+                         f"`{PREFIX}whatsnew` to see when it opens.", color=discord.Color.gold())
+
+
 def whatsnew_embeds(entries: list[dict]) -> list[discord.Embed]:
     """One embed per release: a heading per area, a bullet per change (kept inside Discord's size limits)."""
     embeds = []
@@ -2447,7 +2453,7 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -2716,6 +2722,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}disable pocho|chess|minesweeper|4row|ttt|bs [#channel ...]`, `{P}enable ...`: server admins turn a game off or on. `{P}disabled` lists what's off\n"
         f"`{P}prefix`: see or change the command prefix\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
+        f"`{P}market`: the cosmetics market (coming soon)\n"
         f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
         f"`{P}commands [pocho|ms|chess|4row|ttt|bs|more]`: this help\n"
         "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/nuke`, `/commands`, `/whatsnew`"
@@ -3713,6 +3720,8 @@ async def handle_prefix(message: discord.Message) -> bool:
         await nuke_command(message, uid, rest)
     elif command == "winemoji":
         await winemoji_async(message, uid, rest)
+    elif command == "market":
+        await message.channel.send(embed=market_embed())
     elif command in ("inv", "inventory"):
         await message.channel.send(embed=cos_inventory_embed(uid))
     elif command == "owned":
