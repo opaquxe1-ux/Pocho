@@ -2718,7 +2718,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
         f"`{P}commands [pocho|ms|chess|4row|ttt|bs|more]`: this help\n"
-        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/nuke`, `/commands`, `/whatsnew`"
+        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/nuke`, `/commands`, `/whatsnew`"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
