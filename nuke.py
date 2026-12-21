@@ -53,7 +53,23 @@ def _lerp(a, b, t):
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
-def _sky(flash: float, glow: float) -> Image.Image:
+def _skyline() -> list:
+    """The buildings as (x, width, height, seed), the same in every frame."""
+    rng = random.Random(4)
+    out, x = [], 0
+    while x < W:
+        bw, bh = rng.randrange(14, 34), rng.randrange(14, 56)
+        out.append((x, bw, bh, rng.randrange(10 ** 6)))
+        x += bw + rng.randrange(0, 6)
+    return out
+
+
+SKYLINE = _skyline()
+CX = W // 2
+
+
+def _sky(flash: float, glow: float, wave: float = 0.0) -> Image.Image:
+    """The scene. `wave` is how far the blast wave has travelled; buildings it has reached are vaporised."""
     img = Image.new("RGB", (W * SS, H * SS))
     d = ImageDraw.Draw(img)
     top, bottom = (10, 12, 38), (52, 36, 70)
@@ -61,19 +77,34 @@ def _sky(flash: float, glow: float) -> Image.Image:
     for y in range(GROUND * SS):
         d.line([(0, y), (W * SS, y)], fill=_lerp(top, bottom, y / (GROUND * SS)))
     d.rectangle((0, GROUND * SS, W * SS, H * SS), fill=_lerp((22, 20, 28), (90, 50, 30), glow * 0.7))
-    rng = random.Random(4)   # a fixed skyline and stars, so every frame matches
+    rng = random.Random(5)
     for _ in range(40):
-        x, y = rng.randrange(W * SS), rng.randrange(int(GROUND * SS * 0.6))
-        d.point((x, y), fill=_lerp((200, 200, 230), bottom, glow))
-    x = 0
-    while x < W * SS:
-        bw, bh = rng.randrange(14, 34) * SS, rng.randrange(14, 56) * SS
-        d.rectangle((x, GROUND * SS - bh, x + bw, GROUND * SS), fill=_lerp((14, 14, 22), (40, 22, 18), glow))
-        for wy in range(GROUND * SS - bh + 6 * SS, GROUND * SS - 4 * SS, 9 * SS):
-            for wx in range(x + 4 * SS, x + bw - 4 * SS, 8 * SS):
-                if rng.random() < 0.35 and flash < 0.5:
-                    d.rectangle((wx, wy, wx + 3 * SS, wy + 4 * SS), fill=(230, 200, 110))
-        x += bw + rng.randrange(0, 6) * SS
+        px, py = rng.randrange(W * SS), rng.randrange(int(GROUND * SS * 0.6))
+        d.point((px, py), fill=_lerp((200, 200, 230), bottom, glow))
+    for x, bw, bh, seed in SKYLINE:
+        centre = x + bw / 2
+        reach = abs(centre - CX) - wave          # < 0 once the wave has passed the building
+        wr = random.Random(seed)
+        if reach < -22:                          # long gone: a glowing patch of rubble
+            rub = 3 + wr.randrange(3)
+            d.rectangle((x * SS, (GROUND - rub) * SS, (x + bw) * SS, GROUND * SS), fill=_lerp((40, 22, 18), (200, 80, 30), 0.5 + 0.4 * wr.random()))
+            continue
+        crumble = 0.0 if reach >= 0 else (-reach) / 22.0       # 0..1 while the wave is on it
+        h = int(bh * (1 - crumble))
+        col = _lerp((14, 14, 22), (40, 22, 18), glow)
+        if crumble > 0:
+            col = _lerp(col, (255, 170, 70), min(1.0, crumble * 1.3))   # glows white-hot as it melts away
+        d.rectangle((x * SS, (GROUND - h) * SS, (x + bw) * SS, GROUND * SS), fill=col)
+        if crumble == 0 and flash < 0.5:
+            for wy in range(GROUND - bh + 6, GROUND - 4, 9):
+                for wx in range(x + 4, x + bw - 4, 8):
+                    if wr.random() < 0.35:
+                        d.rectangle((wx * SS, wy * SS, (wx + 3) * SS, (wy + 4) * SS), fill=(230, 200, 110))
+        elif crumble > 0:                        # flying debris and sparks
+            for _ in range(7):
+                px = x + wr.random() * bw + (wr.random() - 0.5) * 18 * crumble
+                py = GROUND - wr.random() * bh - 30 * crumble * wr.random()
+                d.rectangle((px * SS, py * SS, (px + 2) * SS, (py + 2) * SS), fill=(255, 210, 120))
     return img
 
 
@@ -85,14 +116,16 @@ def _frame(i: int) -> Image.Image:
     t = i / (FRAMES - 1)
     flash = max(0.0, 1 - abs(i - 6) / 3.5) if 3 <= i <= 9 else 0.0
     glow = min(1.0, max(0.0, (i - 4) / 8)) * (1 - max(0.0, (t - 0.8) / 0.2) * 0.8)
-    img = _sky(flash, glow)
+    g = max(0.0, (i - 5) / (FRAMES - 6))
+    wave = g * 300     # a bit faster than the drawn ring so the buildings go as it reaches them
+    img = _sky(flash, glow, wave if i >= 5 else 0.0)
     d = ImageDraw.Draw(img, "RGBA")
     cx = W // 2
     g = max(0.0, (i - 5) / (FRAMES - 6))                       # growth 0..1 after the flash
     if i >= 5:
         k = min(1.0, g * 1.6)
         # shockwave ring along the ground
-        ring = g * 230
+        ring = wave
         a = int(200 * max(0.0, 1 - g * 1.1))
         d.ellipse(((cx - ring) * SS, (GROUND - ring * 0.12) * SS, (cx + ring) * SS, (GROUND + ring * 0.12) * SS),
                   outline=(255, 235, 200, a), width=3 * SS)
