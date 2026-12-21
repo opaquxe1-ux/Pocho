@@ -2544,70 +2544,167 @@ def parse_user(text: str) -> Optional[int]:
     return int(m.group(1) or m.group(2)) if m else None
 
 
-def commands_text(uid: int) -> str:
+COMMAND_PAGES = [
+    ("pocho", "Pocho", ("pocho", "uno", "cards", "card")),
+    ("ms", "Minesweeper", ("ms", "mines", "minesweeper")),
+    ("chess", "Chess", ("chess",)),
+    ("4row", "4 in a Row", ("4row", "fourrow", "4", "c4")),
+    ("other", "Settings & more", ("other", "settings", "more", "setting", "misc")),
+]
+
+
+def command_page_key(word: str) -> Optional[str]:
+    word = word.lower().strip()
+    for key, _label, names in COMMAND_PAGES:
+        if word == key or word in names:
+            return key
+    return None
+
+
+def commands_page(uid: int, key: str = "pocho") -> str:
+    """One page of the `P commands` help."""
+    P = PREFIX
+    if key == "pocho":
+        return (
+            f"**Commands** (start them with `{P.bare}`, like `{P}draw`)\n"
+            f"`{P}start`: open a lobby in this channel. Once 2 to {MAX_PLAYERS} players have "
+            f"joined, the host types it again to begin\n"
+            f"`{P}join`: join the lobby\n"
+            f"`{P}hand`: your cards, sent to your DMs\n"
+            f"`{P}play red 5`: play a card (`{P}play blue skip`, `{P}play red +2`, "
+            f"`{P}play wild green`)\n"
+            f"`{P}draw`: draw a card (ends your turn)\n"
+            f"`{P}leave`: leave the lobby or game\n"
+            f"Down to one card? Just type `pocho` (or `{P}pocho`) within {POCHO_SECONDS} seconds, or draw 2. "
+            f"The host turns this on or off in the lobby with the button or `{P}call on` / `{P}call off`.\n"
+            f"`{P}stats` (or `{P}stats @user`): casual and ranked stats, shown separately\n"
+            f"`{P}leaderboard` (`{P}lb`): casual top players here; `{P}lb ranked` for the ranked board\n"
+            f"`{P}history`: recent games\n"
+            f"`{P}ranked`: open a ranked lobby (fixed rules, {RATING_NAME} and ranks)\n"
+            f"`{P}queue`: search for a ranked match against players from any server (`{P}unqueue` cancels)\n"
+            f"`{P}rank` (or `{P}rank @user`), `{P}rlb` (same as `{P}lb ranked`): your rank, and the global ranked leaderboard\n"
+            f"`{P}rematch`: after a game, open a lobby with the same players\n"
+            f"`{P}end`: end the game (host or moderator)\n"
+            f"`{P}rules`: show the rules\n"
+            "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
+            "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`.\n"
+            f"Other games and settings: `{P}commands ms`, `{P}commands chess`, `{P}commands 4row`, `{P}commands more` (or use the menu below)"
+        )
+    if key == "ms":
+        return (
+            "**Minesweeper**\n"
+            f"`{P}ms` (or `{P}mines`): start an easy board. `{P}ms medium` and `{P}ms hard` are bigger\n"
+            "Then type a tile like `b4` to open it, or `f b4` to flag it. You can send several: `b4 c5 d6`\n"
+            "Chording: type an opened number whose mines are flagged to open the rest around it. Chord flagging: `f` on an opened number flags its certain mines\n"
+            f"`{P}ms settings`: turn chording and chord flagging on or off\n"
+            f"`{P}reveal b4` and `{P}flag b4`: the same as typing tiles\n"
+            f"`{P}ms quit`: give up and see the mines\n"
+            f"`{P}ms comp @user [easy|medium|hard]`: race a friend on your own boards; first to clear wins, a mine loses (no user = open race)\n"
+            f"`{P}lb mines`: fastest times (`{P}lb mines hard` for another level), `{P}lb mines wins`: most wins\n"
+            f"`{P}disable minesweeper`, `{P}enable minesweeper`: server admins turn it off or on\n"
+            "`/pocho mines`: the slash version"
+        )
+    if key == "chess":
+        return (
+            "**Chess**\n"
+            f"`{P}chess @user`: challenge someone (or `{P}chess` for an open game anyone can accept)\n"
+            "Then type your move on your turn: `e4`, `Nf3`, `exd5`, `O-O`, `e8=Q` (or `e2e4`). "
+            f"`{P}move e4` works too\n"
+            f"`{P}timed chess @user`: timed game with your saved settings (default 15 min, +15s)\n"
+            f"`{P}chess timed settings`: change your timed settings\n"
+            f"`{P}chess @user timed 15 30 15`: a one-off timed game (minutes, seconds, increment; 0 means no bonus)\n"
+            f"`{P}chess bot [easy|medium|hard|expert]`: play against the bot (doesn't count in stats)\n"
+            f"`{P}chess resign`, `{P}chess draw` (offer or accept), `{P}chess decline`, `{P}chess board` (show it again)\n"
+            f"`{P}lb chess`: most wins\n"
+            f"`{P}equip chess galaxy`: wear a board theme (see `{P}inv`)\n"
+            f"`{P}winemoji think 🧠`: the bot's reaction to your typed move\n"
+            f"`{P}disable chess`, `{P}enable chess`: server admins turn it off or on\n"
+            "`/pocho chess`: the slash version"
+        )
+    if key == "4row":
+        return (
+            "**4 in a Row**\n"
+            f"`{P}4row @user`: challenge someone (or `{P}4row` for an open game)\n"
+            f"`{P}4row bot [easy|medium|hard|expert]`: play the bot\n"
+            "On your turn press a column button or type 1 to 7\n"
+            f"`{P}4row resign`: give up\n"
+            f"`{P}4row board`: show the board again\n"
+            f"`{P}lb 4row`: most wins\n"
+            f"`{P}disable 4row`, `{P}enable 4row`: server admins turn it off or on\n"
+            "`/pocho fourrow`: the slash version"
+        )
     text = (
-        f"**Commands** (start them with `{PREFIX.bare}`, like `{PREFIX}draw`)\n"
-        f"`{PREFIX}start`: open a lobby in this channel. Once 2 to {MAX_PLAYERS} players have "
-        f"joined, the host types it again to begin\n"
-        f"`{PREFIX}join`: join the lobby\n"
-        f"`{PREFIX}hand`: your cards, sent to your DMs\n"
-        f"`{PREFIX}play red 5`: play a card (`{PREFIX}play blue skip`, `{PREFIX}play red +2`, "
-        f"`{PREFIX}play wild green`)\n"
-        f"`{PREFIX}draw`: draw a card (ends your turn)\n"
-        f"`{PREFIX}leave`: leave the lobby or game\n"
-        f"Down to one card? Just type `pocho` (or `{PREFIX}pocho`) within {POCHO_SECONDS} seconds, or draw 2. "
-        f"The host turns this on or off in the lobby with the button or `{PREFIX}call on` / `{PREFIX}call off`.\n"
-        f"`{PREFIX}stats` (or `{PREFIX}stats @user`): casual and ranked stats, shown separately\n"
-        f"`{PREFIX}leaderboard` (`{PREFIX}lb`): casual top players here; `{PREFIX}lb ranked` for the ranked board\n"
-        f"`{PREFIX}history`: recent games\n"
-        f"`{PREFIX}ranked`: open a ranked lobby (fixed rules, {RATING_NAME} and ranks)\n"
-        f"`{PREFIX}queue`: search for a ranked match against players from any server (`{PREFIX}unqueue` cancels)\n"
-        f"`{PREFIX}rank` (or `{PREFIX}rank @user`), `{PREFIX}rlb` (same as `{PREFIX}lb ranked`): your rank, and the global ranked leaderboard\n"
-        f"`{PREFIX}rematch`: after a game, open a lobby with the same players\n"
-        f"`{PREFIX}end`: end the game (host or moderator)\n"
-        f"`{PREFIX}rules`: show the rules\n"
-        f"`{PREFIX}commands`: show this list\n"
-        f"`{PREFIX}whatsnew`: what changed in the latest update\n"
-        f"`{PREFIX}nuke <country>`: send a joke cartoon blast GIF at a country\n"
-        f"`{PREFIX}disable pocho|chess|minesweeper|4row [#channel ...]`, `{PREFIX}enable ...`: server admins turn a game off or on. `{PREFIX}disabled` lists what's off\n"
-        "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
-        "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
+        "**Settings & more**\n"
+        f"`{P}winemoji 🦊`: the emoji your boards fill with after a win (`{P}winemoji ms|chess|4row 🦊` for one game, `random` resets)\n"
+        f"`{P}winemoji list`, `{P}winemoji <name>`: community victory emojis. `{P}winemoji submit <custom emoji> name`: suggest one (the owner approves it)\n"
+        f"`{P}ms settings`: chording and chord flagging. `{P}chess timed settings`: your timed chess settings\n"
+        f"`{P}inv`: your cosmetics. `{P}equip chess galaxy` / `{P}unequip chess`: wear or remove one. `{P}owned`: what you own. Owners and co-owners also have `{P}share`, `{P}unshare`, `{P}purge`, `{P}access`\n"
+        f"`{P}disable pocho|chess|minesweeper|4row [#channel ...]`, `{P}enable ...`: server admins turn a game off or on. `{P}disabled` lists what's off\n"
+        f"`{P}prefix`: see or change the command prefix\n"
+        f"`{P}whatsnew`: what changed in the latest update\n"
+        f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
+        f"`{P}commands [pocho|ms|chess|4row|more]`: this help"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
-            f"\n\nYou can add emojis: `{PREFIX}addemoji name` with an image attached, "
-            f"and `{PREFIX}emojis` lists them."
+            f"\nYou can add emojis: `{P}addemoji name` with an image attached, "
+            f"and `{P}emojis` lists them."
         )
-    text += (
-        "\n\n**Minesweeper**\n"
-        f"`{PREFIX}ms` (or `{PREFIX}mines`): start an easy board. `{PREFIX}ms medium` and `{PREFIX}ms hard` are bigger\n"
-        "Then type a tile like `b4` to open it, or `f b4` to flag it. You can send several: `b4 c5 d6`\n"
-        "Chording: type an opened number whose mines are flagged to open the rest around it. Chord flagging: `f` on an opened number flags its certain mines\n"
-        f"`{PREFIX}ms settings`: turn chording and chord flagging on or off\n"
-        f"`{PREFIX}reveal b4` and `{PREFIX}flag b4`: the same as typing tiles\n"
-        f"`{PREFIX}ms quit`: give up and see the mines\n"
-        f"`{PREFIX}winemoji 🦊`: the emoji you fill boards with after a win (`{PREFIX}winemoji ms|chess|4row 🦊` for one game, `random` resets). `{PREFIX}winemoji think 🧠`: the bot's reaction to your typed chess move\n"
-        f"`{PREFIX}ms comp @user [easy|medium|hard]`: race a friend on your own boards; first to clear wins, a mine loses (no user = open race)\n"
-        f"`{PREFIX}lb mines`: fastest times (`{PREFIX}lb mines hard` for another level), `{PREFIX}lb mines wins`: most wins\n"
-        "`/pocho mines`: the slash version"
-        "\n\n**Chess**\n"
-        f"`{PREFIX}chess @user`: challenge someone (or `{PREFIX}chess` for an open game anyone can accept)\n"
-        "Then type your move on your turn: `e4`, `Nf3`, `exd5`, `O-O`, `e8=Q` (or `e2e4`). "
-        f"`{PREFIX}move e4` works too\n"
-        f"`{PREFIX}timed chess @user`: timed game with your saved settings (default 15 min, +15s)\n"
-        f"`{PREFIX}chess timed settings`: change your timed settings\n"
-        f"`{PREFIX}chess @user timed 15 30 15`: a one-off timed game (minutes, seconds, increment; 0 means no bonus)\n"
-        f"`{PREFIX}chess bot [easy|medium|hard|expert]`: play against the bot (doesn't count in stats)\n"
-        f"`{PREFIX}chess resign`, `{PREFIX}chess draw` (offer or accept), `{PREFIX}chess decline`, `{PREFIX}chess board` (show it again)\n"
-        f"`{PREFIX}lb chess`: most wins. `/pocho chess`: the slash version\n"
-        "\n\n**4 in a Row**\n"
-        f"`{PREFIX}4row @user`: challenge someone (or `{PREFIX}4row` for an open game). `{PREFIX}4row bot [easy|medium|hard|expert]`: play the bot\n"
-        "On your turn press a column button or type 1 to 7\n"
-        f"`{PREFIX}4row resign`, `{PREFIX}4row board`, `{PREFIX}lb 4row`, `/pocho fourrow`"
-        "\n\n**Cosmetics**\n"
-        f"`{PREFIX}inv`: your cosmetics. `{PREFIX}equip chess galaxy` / `{PREFIX}unequip chess`: wear or remove one. `{PREFIX}owned`: what you own. Owners and co-owners also have `{PREFIX}share`, `{PREFIX}unshare`, `{PREFIX}purge`, `{PREFIX}access`"
-    )
     return text
+
+
+def commands_text(uid: int) -> str:
+    """Every page of the help in one text (the pages are what people normally see)."""
+    return "\n\n".join(commands_page(uid, key) for key, _l, _n in COMMAND_PAGES)
+
+
+class CommandsView(GuardedView):
+    """The menu under `P commands`: pick a page. The person who asked changes the message; anyone else gets the page privately."""
+
+    def __init__(self, owner_id: int, key: str):
+        super().__init__(timeout=600)
+        self.owner_id = owner_id
+        self.message = None
+        select = discord.ui.Select(
+            placeholder="Pick a page",
+            options=[discord.SelectOption(label=label, value=k, default=(k == key)) for k, label, _n in COMMAND_PAGES],
+        )
+        select.callback = self.pick
+        self.add_item(select)
+
+    async def pick(self, interaction: discord.Interaction):
+        key = interaction.data["values"][0]
+        text = commands_page(interaction.user.id, key)
+        embeds = info_embeds(text, None, footer_for(interaction.user))
+        if interaction.user.id == self.owner_id:
+            self.children[0].options = [
+                discord.SelectOption(label=label, value=k, default=(k == key)) for k, label, _n in COMMAND_PAGES
+            ]
+            await interaction.response.edit_message(embed=embeds[0], view=self)
+        else:
+            await interaction.response.send_message(embed=embeds[0], ephemeral=True)
+
+    async def on_timeout(self):
+        if self.message is not None:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+
+async def send_commands(message: discord.Message, uid: int, rest: str = "") -> None:
+    """`P commands [page]`: one page of the help, with a menu to switch pages."""
+    word = rest.split()[0] if rest.split() else "pocho"
+    key = command_page_key(word)
+    if key is None:
+        names = ", ".join(f"`{k}`" for k, _l, _n in COMMAND_PAGES)
+        return await send_info(message, f"❌ I don't have that page. Pages: {names}", "Commands")
+    embeds = info_embeds(commands_page(uid, key), None, footer_for(message.author))
+    view = CommandsView(uid, key)
+    try:
+        view.message = await message.channel.send(embed=embeds[0], view=view)
+    except discord.HTTPException:
+        pass
 
 
 OWNER_HELP = (
@@ -3254,7 +3351,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke",
-    "disable", "enable", "timed", "server", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge",
+    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge",
 }
 
 
@@ -3315,6 +3412,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "move" and not (rest and cg.looks_like_move(rest)):
         return None
+    if command == "commands" and rest and command_page_key(rest.split()[0]) is None:
+        return None   # "commands are fun" is just chat
     if command == "owned" and rest and not all(USER_TOKEN.fullmatch(w) for w in rest.split()):
         return None   # "owned that game" is just chat
     if command in COSMETIC_ARG_COMMANDS and rest and not looks_like_cosmetic_args(rest):
@@ -3378,7 +3477,7 @@ async def handle_prefix(message: discord.Message) -> bool:
     elif command in OWNER_COMMANDS or command in EMOJI_COMMANDS:
         await handle_owner(message, command, rest)
     elif command == "commands":
-        await send_info(message, commands_text(uid))
+        await send_commands(message, uid, rest)
     elif command in ("stats", "leaderboard", "lb", "history"):
         gid = getattr(message.guild, "id", 0)
         if command == "stats":
