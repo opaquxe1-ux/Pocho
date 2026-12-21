@@ -1,0 +1,12 @@
+#!/bin/bash
+# Run every test, each with a clean set of temporary state files. Prints only failures, then "finished".
+# Usage: bash tests/run_tests.sh   (from anywhere)
+cd "$(dirname "$0")"
+export OWNER_ID=1535614224850624554
+for t in test_*.py; do
+  rm -f /tmp/pt_*.json /tmp/pt_h.jsonl
+  export BLOCKLIST_FILE=/tmp/pt_b.json ROLES_FILE=/tmp/pt_r.json HISTORY_FILE=/tmp/pt_h.jsonl RATINGS_FILE=/tmp/pt_ra.json PREFIXES_FILE=/tmp/pt_p.json FLAGS_FILE=/tmp/pt_f.json MINES_FILE=/tmp/pt_m.json MINES_SETTINGS_FILE=/tmp/pt_ms.json CHESS_FILE=/tmp/pt_c.json CHESS_STATS_FILE=/tmp/pt_cs.json CHESS_SETTINGS_FILE=/tmp/pt_cset.json WINEMOJI_FILE=/tmp/pt_w.json WINEMOJI_LIBRARY_FILE=/tmp/pt_wl.json COSMETICS_FILE=/tmp/pt_co.json FOURROW_FILE=/tmp/pt_fg.json FOURROW_STATS_FILE=/tmp/pt_fs.json RESTART_FILE=/tmp/pt_rs.json WHATSNEW_FILE=/tmp/pt_wn.json ACTIVE_FILE=/tmp/pt_ag.json
+  out=$(timeout 600 python3 -I "$t" 2>&1 | tail -3)
+  if echo "$out" | grep -qi "traceback\|assert\|fail=[1-9]"; then echo "== $t"; echo "$out"; fi
+done
+echo finished
