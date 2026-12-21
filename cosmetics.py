@@ -32,6 +32,8 @@ ITEMS = {
     "binary": {"game": "chess", "name": "Binary", "default": False, "animated": True,
                "desc": "Animated terminal board: falling 0s and 1s and green glowing pieces."},
     # `badge`: everyone holding that role badge (P make @user tester) can use it, no sharing needed
+    "near": {"game": "chess", "name": "Near", "default": False, "animated": False,
+             "desc": "A manga panel behind the board: the art shows through the light squares."},
     "tester": {"game": "chess", "name": "Tester", "default": False, "animated": True, "badge": "tester",
                "desc": "Animated debug-console board: scrolling PASS/FAIL logs, a typed PASS tag on your last move. A thank-you to the testers."},
 }

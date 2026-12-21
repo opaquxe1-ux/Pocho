@@ -13,6 +13,7 @@ import threading
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 import chess_render as cr
+import chess_imageskin as ims
 import chessgame as cg
 
 TILE = cr.TILE
@@ -267,6 +268,12 @@ def _key(skin: str, game, flipped: bool) -> tuple:
 
 def render(skin: str, game, flipped: bool = False, fill=None) -> tuple[bytes, str]:
     """The board picture for a skin: (bytes, 'png' or 'gif'). Unknown skins draw the classic board."""
+    if skin in ims.IMAGE_SKINS:   # a picture board: one still image
+        try:
+            return ims.render(skin, game, flipped, fill), "png"
+        except Exception as err:   # never lose the game over a cosmetic
+            print(f"{skin} board failed:", type(err).__name__, err)
+            return cr.board_png(game, flipped=flipped, fill=fill), "png"
     if skin not in THEMES:
         return cr.board_png(game, flipped=flipped, fill=fill), "png"
     key = _key(skin, game, flipped)

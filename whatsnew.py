@@ -12,6 +12,15 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "2.4",
+        "title": "New chess board: Near",
+        "sections": [
+            ("🎨 Cosmetics", [
+                "A new chess board called Near: a manga panel shows through the light squares. Ask the owner or a co-owner for access, then `P equip chess near`.",
+            ]),
+        ],
+    },
+    {
         "version": "2.3",
         "title": "New game: 4 in a Row",
         "sections": [
