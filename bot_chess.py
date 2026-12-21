@@ -589,8 +589,11 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
     return await chess_challenge(channel, uid, target, interaction, clock)
 
 
-async def chess_bot_move(game: "cg.ChessGame") -> str:
-    """Let the bot play its move (searching in a thread so the bot stays responsive). Returns a note."""
+async def chess_bot_move(game: "cg.ChessGame", claimed: bool = False) -> str:
+    """Let the bot play its move (searching in a thread so the bot stays responsive). Returns a note.
+    `claimed` means the caller already set game.thinking so the background loop keeps out."""
+    if game.over or not ca.is_bot(game.to_move) or (game.thinking and not claimed):
+        return ""   # nothing to do: the game ended, it's a human's turn, or another call is already on it
     bot_id = game.to_move
     level = ca.BOT_IDS[bot_id]
     game.thinking = True   # the background loop must not start a second search for the same turn
@@ -598,6 +601,8 @@ async def chess_bot_move(game: "cg.ChessGame") -> str:
         move = await asyncio.to_thread(ca.choose_move, game.board, level)
     finally:
         game.thinking = False
+    if game.over or game.to_move != bot_id:
+        return ""   # the game changed while the bot was thinking (a resignation, say)
     shown = game.move(bot_id, move.uci())
     note = f"{ca.bot_name(bot_id)} played **{shown}**."
     if game.over:
@@ -617,14 +622,18 @@ async def chess_play(channel, uid: int, text: str, interaction=None, ack=None) -
         return error
     if not game.over and ca.is_bot(game.to_move):
         # show your move right away, then let the bot think and post its reply
-        if ack is not None:
-            await ack()   # e.g. react to the typed move so the player knows it was received
-        await post_chess(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
+        bot_id = game.to_move
+        game.thinking = True   # claimed now, so the background loop can't start the same bot turn while we post
         try:
-            note += "\n" + await chess_bot_move(game)
+            if ack is not None:
+                await ack()   # e.g. react to the typed move so the player knows it was received
+            await post_chess(channel, game, note + f"\n{ca.bot_name(bot_id)} is thinking...", interaction)
+            note += "\n" + await chess_bot_move(game, claimed=True)
         except Exception as err:
             note_error("chess bot", err)
             note += "\n⚠️ The bot hit a problem; it will try again shortly."
+        finally:
+            game.thinking = False
         await post_chess(channel, game, note, interaction)
         return None
     await post_chess(channel, game, note, interaction)
@@ -640,11 +649,15 @@ async def chess_start_bot(channel, uid: int, level: str, interaction=None) -> Op
         return error
     note = f"Game on! You play {chess_name(game, uid)} against {ca.bot_name(ca.LEVEL_ID[level])}. Games against the bot don't count in stats."
     if ca.is_bot(game.to_move):
-        await post_chess(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
+        bot_id = game.to_move
+        game.thinking = True
         try:
-            note += "\n" + await chess_bot_move(game)
+            await post_chess(channel, game, note + f"\n{ca.bot_name(bot_id)} is thinking...", interaction)
+            note += "\n" + await chess_bot_move(game, claimed=True)
         except Exception as err:
             note_error("chess bot", err)
+        finally:
+            game.thinking = False
         await post_chess(channel, game, note, interaction)
         return None
     await post_chess(channel, game, note, interaction)

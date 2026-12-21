@@ -229,11 +229,15 @@ class FrChallengeView(GuardedView):
 async def fr_after_start(channel, game: "fr.FourRowGame", note: str, interaction=None) -> None:
     """Post a new game's board; if the bot goes first, let it play."""
     if ca.is_bot(game.to_move):
-        await post_fr(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
+        bot_id = game.to_move
+        game.thinking = True
         try:
-            note += "\n" + await fr_bot_move(game)
+            await post_fr(channel, game, note + f"\n{ca.bot_name(bot_id)} is thinking...", interaction)
+            note += "\n" + await fr_bot_move(game, claimed=True)
         except Exception as err:
             note_error("4row bot", err)
+        finally:
+            game.thinking = False
         return await post_fr(channel, game, note)
     await post_fr(channel, game, note, interaction)
 
@@ -304,8 +308,11 @@ async def post_fr(channel, game: "fr.FourRowGame", note: str = "", interaction=N
             pass
 
 
-async def fr_bot_move(game: "fr.FourRowGame") -> str:
-    """Let the bot play its disc (searching in a thread so the bot stays responsive). Returns a note."""
+async def fr_bot_move(game: "fr.FourRowGame", claimed: bool = False) -> str:
+    """Let the bot play its disc (searching in a thread so the bot stays responsive). Returns a note.
+    `claimed` means the caller already set game.thinking so the background loop keeps out."""
+    if game.over or not ca.is_bot(game.to_move) or (game.thinking and not claimed):
+        return ""   # nothing to do: the game ended, it's a human's turn, or another call is already on it
     bot_id = game.to_move
     level = ca.BOT_IDS[bot_id]
     game.thinking = True   # the background loop must not start a second search for the same turn
@@ -313,6 +320,8 @@ async def fr_bot_move(game: "fr.FourRowGame") -> str:
         col = await asyncio.to_thread(fr_ai.choose_column, game, level)
     finally:
         game.thinking = False
+    if game.over or game.to_move != bot_id:
+        return ""   # the game changed while the bot was thinking (a resignation, say)
     game.drop(bot_id, col)
     note = f"{ca.bot_name(bot_id)} dropped a disc in column **{col + 1}**."
     if game.over:
@@ -331,14 +340,18 @@ async def fr_play(channel, uid: int, col: int, interaction=None, ack=None) -> Op
     if error:
         return error
     if not game.over and ca.is_bot(game.to_move):
-        if ack is not None:
-            await ack()
-        await post_fr(channel, game, note + f"\n{ca.bot_name(game.to_move)} is thinking...", interaction)
+        bot_id = game.to_move
+        game.thinking = True   # claimed now, so the background loop can't start the same bot turn while we post
         try:
-            note += "\n" + await fr_bot_move(game)
+            if ack is not None:
+                await ack()
+            await post_fr(channel, game, note + f"\n{ca.bot_name(bot_id)} is thinking...", interaction)
+            note += "\n" + await fr_bot_move(game, claimed=True)
         except Exception as err:
             note_error("4row bot", err)
             note += "\n⚠️ The bot hit a problem; it will try again shortly."
+        finally:
+            game.thinking = False
         await post_fr(channel, game, note)
         return None
     await post_fr(channel, game, note, interaction)
