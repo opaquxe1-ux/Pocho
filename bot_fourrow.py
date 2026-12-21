@@ -430,7 +430,7 @@ async def fr_command(channel, uid: int, arg: str, interaction=None) -> Optional[
             return "You have no 4 in a Row game running."
         return await post_fr(channel, game, "Here's your board again.", interaction)
     if word in ("top", "lb", "leaderboard"):
-        embeds = info_embeds(fr_board_text())
+        embeds = info_embeds(period_board_text("4row", period_word(extra)) if period_word(extra) else fr_board_text())
         if interaction is not None:
             await interaction.response.send_message(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
         else:

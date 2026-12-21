@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "3.1",
+        "title": "Daily and weekly leaderboards",
+        "sections": [
+            ("📅 Fresh boards", [
+                "`P lb weekly` and `P lb daily` show this week's and today's top winners across every game. Add a game to narrow it: `P lb chess weekly`, `P lb 4row daily`, `P lb ttt weekly`, `P lb bs daily`, `P lb pocho weekly`. Slash version: `/top`.",
+                "Days and weeks follow UTC (a week starts on Monday), and each board says when it resets. Only games against other people count, not games against the bot.",
+            ]),
+        ],
+    },
+    {
         "version": "3.0",
         "title": "Game history and replays",
         "sections": [

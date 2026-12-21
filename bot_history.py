@@ -3,10 +3,13 @@
 # This file is run by bot.py (see _include) inside bot.py's own namespace, so it shares every name with it.
 
 import gamelog
+import periodstats
 import replay as rp
 
 GAMELOG_PATH = os.environ.get("GAMELOG_FILE", "game_log.json")
 game_log = gamelog.GameLog(GAMELOG_PATH)
+PERIODSTATS_PATH = os.environ.get("PERIODSTATS_FILE", "period_stats.json")
+period_stats = periodstats.PeriodStats(PERIODSTATS_PATH)
 HISTORY_KINDS = {"chess": ("Chess", "♟️"), "4row": ("4 in a Row", "🔴"), "ttt": ("Tic-Tac-Toe", "❌"), "bs": ("Battleship", "🚢")}
 REPLAY_COOLDOWN = 30.0
 replay_last: dict[int, float] = {}
@@ -27,8 +30,55 @@ def record_game(kind: str, game) -> None:
             players = list(game.players)
             extra = {"fleets": game.fleets} if kind == "bs" else {}
         game_log.add(kind, players, result, game.reason, game.moves, extra, game.channel_id)
+        if not any(ca.is_bot(p) for p in players):   # games against the bot don't count for the boards
+            period_stats.record(kind, players, result)
     except Exception as err:
         note_error("game history", err)
+
+
+def record_pocho_win(players, winner) -> None:
+    """Count a finished Pocho game for the daily and weekly boards. Never allowed to break the game that is ending."""
+    try:
+        period_stats.record_winner("pocho", players, winner)
+    except Exception as err:
+        note_error("period stats", err)
+
+
+# ---- daily and weekly leaderboards
+PERIOD_WORDS = {"daily": "daily", "day": "daily", "today": "daily", "weekly": "weekly", "week": "weekly"}
+BOARD_WORDS = {"chess": "chess", "4row": "4row", "fourrow": "4row", "ttt": "ttt", "tictactoe": "ttt", "bs": "bs", "battleship": "bs",
+               "pocho": "pocho", "all": "all", "overall": "all"}
+BOARD_LABELS = {"chess": "Chess", "4row": "4 in a Row", "ttt": "Tic-Tac-Toe", "bs": "Battleship", "pocho": "Pocho", "all": "overall"}
+
+
+def period_word(text: str) -> Optional[str]:
+    """'weekly' or 'daily' when the text is just that word (as in `P chess top weekly`), else None."""
+    words = text.lower().split()
+    return PERIOD_WORDS.get(words[0]) if len(words) == 1 else None
+
+
+def parse_period_board(rest: str) -> Optional[tuple[str, str]]:
+    """`lb weekly`, `lb chess weekly`, `lb daily 4row`... -> (game, period), or None when it isn't one of those."""
+    words = rest.lower().split()
+    if not words or len(words) > 2:
+        return None
+    periods = [PERIOD_WORDS[w] for w in words if w in PERIOD_WORDS]
+    games = [BOARD_WORDS[w] for w in words if w in BOARD_WORDS]
+    if len(periods) != 1 or len(games) > 1 or len(periods) + len(games) != len(words):
+        return None
+    return (games[0] if games else "all"), periods[0]
+
+
+def period_board_text(kind: str, period: str) -> str:
+    now = time.time()
+    rows = period_stats.board(kind, period, now)
+    name = "Weekly" if period == "weekly" else "Daily"
+    title = f"**{name} {BOARD_LABELS[kind]} leaderboard**"
+    reset = f"Resets <t:{periodstats.next_reset(period, now)}:R> (UTC)."
+    if not rows:
+        return f"{title}\nNo finished games yet. Play one against a friend! {reset}\nGames against the bot don't count."
+    lines = [f"{n}. <@{uid}>: {w} win{'s' if w != 1 else ''} ({l} lost, {d} drawn)" for n, (uid, w, l, d) in enumerate(rows, 1)]
+    return f"{title}\n" + "\n".join(lines) + f"\n\n{reset} Games against the bot don't count."
 
 
 def history_result(rec: dict, uid: int) -> str:

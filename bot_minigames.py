@@ -290,7 +290,7 @@ class MiniKit:
                 return f"You have no {self.label} game running."
             return await self.post(channel, game, "Here's your game again.", interaction)
         if word in ("top", "lb", "leaderboard"):
-            embeds = info_embeds(self.board_text())
+            embeds = info_embeds(period_board_text(self.key, period_word(extra)) if period_word(extra) else self.board_text())
             if interaction is not None:
                 await interaction.response.send_message(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
             else:

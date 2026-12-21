@@ -142,4 +142,13 @@ def _mini_slash(kit, name: str, description: str, move_label: str, move_hint: st
 tictactoe_slash = _mini_slash(ttt_kit, "tictactoe", "Tic-Tac-Toe: challenge someone or the bot, play, resign", "Cell", "1 to 9")
 battleship_slash = _mini_slash(bs_kit, "battleship", "Battleship: challenge someone or the bot, fire, resign", "Spot", "like B4")
 
-EXTRA_SLASH = [tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
+@app_commands.command(name="top", description="The top winners today or this week")
+@app_commands.describe(period="Today or this week (resets at midnight UTC; weeks start on Monday)", game="Which game (default: all games)")
+@app_commands.choices(period=[app_commands.Choice(name="daily", value="daily"), app_commands.Choice(name="weekly", value="weekly")],
+                      game=[app_commands.Choice(name=n, value=v) for n, v in (("all games", "all"), ("chess", "chess"), ("4 in a Row", "4row"),
+                                                                              ("Tic-Tac-Toe", "ttt"), ("Battleship", "bs"), ("Pocho", "pocho"))])
+async def top_slash(interaction: discord.Interaction, period: str, game: Optional[str] = None):
+    await interaction.response.send_message(embed=info_embeds(period_board_text(game or "all", period))[0], allowed_mentions=NO_PINGS)
+
+
+EXTRA_SLASH = [top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
