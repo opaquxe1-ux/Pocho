@@ -12,6 +12,15 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "2.6",
+        "title": "A fun one: P nuke",
+        "sections": [
+            ("☢️ Nuke", [
+                "`P nuke Japan` (any country) sends a cartoon mushroom-cloud GIF. Pure joke. There's a short cooldown between launches.",
+            ]),
+        ],
+    },
+    {
         "version": "2.5",
         "title": "Community victory emojis",
         "sections": [

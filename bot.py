@@ -56,6 +56,7 @@ import cosmetics as cos
 import chess_ai as ca
 import fourrow as fr
 import winemojis as wl
+import nuke as nk
 import fourrow_ai as fr_ai
 import fourrow_render as fr_render
 import whatsnew
@@ -2150,6 +2151,27 @@ def winemoji_command(uid: int, text: str) -> str:
     for g in games:
         win_emoji.set(uid, g, emoji)
     return "✅ Done.\n" + winemoji_text(uid)
+
+
+NUKE_COOLDOWN = 30.0
+nuke_last: dict[int, float] = {}
+
+
+async def nuke_command(message: discord.Message, uid: int, rest: str) -> None:
+    """`P nuke <country>`: a harmless cartoon blast GIF. Only country names work."""
+    country = nk.find_country(rest) if rest.strip() else None
+    if country is None:
+        return await reply_temp(message, f"❌ Pick a real country, like `{PREFIX}nuke Japan`." if rest.strip()
+                                else f"❌ Which country? Try `{PREFIX}nuke Japan`.")
+    left = NUKE_COOLDOWN - (time.time() - nuke_last.get(uid, 0.0))
+    if left > 0:
+        return await reply_temp(message, f"⏳ The launch codes are recharging. Try again in {int(left) + 1}s.")
+    nuke_last[uid] = time.time()
+    data = await asyncio.to_thread(nk.render_gif)
+    e = discord.Embed(title="☢️ NUKE LAUNCHED", description=f"<@{uid}> sent a cartoon nuke at **{country}**!", color=discord.Color.orange())
+    e.set_image(url="attachment://nuke.gif")
+    e.set_footer(text="Just a joke. Nobody was harmed.")
+    await message.channel.send(embed=e, file=_file(data, "nuke.gif"), allowed_mentions=NO_PINGS)
 
 
 WM_REVIEW_COLOR = discord.Color.orange()
@@ -4520,7 +4542,7 @@ def match_command(message_or_text, guild_id) -> Optional[tuple[str, str]]:
 PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
-    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji",
+    "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji", "nuke",
     "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge",
 }
 OWNER_COMMANDS = {
@@ -4687,6 +4709,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}rules`: show the rules\n"
         f"`{PREFIX}commands`: show this list\n"
         f"`{PREFIX}whatsnew`: what changed in the latest update\n"
+        f"`{PREFIX}nuke <country>`: send a joke cartoon blast GIF at a country\n"
         f"`{PREFIX}disable pocho|chess|minesweeper|4row [#channel ...]`, `{PREFIX}enable ...`: server admins turn a game off or on. `{PREFIX}disabled` lists what's off\n"
         "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
         "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`."
@@ -5369,7 +5392,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
-    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke",
     "disable", "enable", "timed", "server", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge",
 }
 
@@ -5435,6 +5458,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "owned that game" is just chat
     if command in COSMETIC_ARG_COMMANDS and rest and not looks_like_cosmetic_args(rest):
         return None   # "share the news" is just chat
+    if command == "nuke" and not (rest and nk.find_country(rest)):
+        return None   # "nuke it" is just chat
     if command == "server" and rest and not re.fullmatch(r"\d{15,25}", rest):
         return None   # "server is down" is just chat
     if command == "timed" and not (rest and rest.lower().split()[0] == "chess" and len(rest.split()) <= 3):
@@ -5554,6 +5579,8 @@ async def handle_prefix(message: discord.Message) -> bool:
                 error = await chess_command(message.channel, uid, " ".join(tail[:1] + ["timed"] + tail[1:]))
             if error:
                 await reply_temp(message, error)
+    elif command == "nuke":
+        await nuke_command(message, uid, rest)
     elif command == "winemoji":
         await winemoji_async(message, uid, rest)
     elif command in ("inv", "inventory"):
