@@ -12,6 +12,18 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "2.3",
+        "title": "New game: 4 in a Row",
+        "sections": [
+            ("🔴🟡 4 in a Row", [
+                "`P 4row @user` challenges someone, `P 4row` opens a game anyone can accept, and `P 4row bot hard` plays the bot (easy, medium, hard or expert).",
+                "On your turn press a column button or just type 1 to 7. Red goes first; four in a row wins.",
+                "The winner fills the empty holes with their emoji (`P winemoji 4row 🦊`), and a Rematch button swaps the colors.",
+                "`P lb 4row` shows the leaderboard and `P stats` shows your record. Server admins can switch it with `P disable 4row`. Slash version: `/pocho fourrow`.",
+            ]),
+        ],
+    },
+    {
         "version": "2.2",
         "title": "Tidier cosmetics and P purge",
         "sections": [
