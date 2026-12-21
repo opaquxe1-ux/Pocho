@@ -12,6 +12,15 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "3.2",
+        "title": "Profile cards",
+        "sections": [
+            ("🪪 P profile", [
+                "`P profile` (or `P profile @user`, or `/profile`) draws a card with your results in Pocho, chess, 4 in a Row, Tic-Tac-Toe, Battleship and Minesweeper, your rank, your place on this week's board and the skins you're wearing.",
+            ]),
+        ],
+    },
+    {
         "version": "3.1",
         "title": "Daily and weekly leaderboards",
         "sections": [

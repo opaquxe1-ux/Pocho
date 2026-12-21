@@ -151,4 +151,12 @@ async def top_slash(interaction: discord.Interaction, period: str, game: Optiona
     await interaction.response.send_message(embed=info_embeds(period_board_text(game or "all", period))[0], allowed_mentions=NO_PINGS)
 
 
-EXTRA_SLASH = [top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
+@app_commands.command(name="profile", description="A picture card with someone's results in every game")
+@app_commands.describe(user="Whose card (default: you)")
+async def profile_slash(interaction: discord.Interaction, user: Optional[discord.User] = None):
+    target = user or interaction.user
+    await interaction.response.defer()
+    await profile_send(interaction.followup.send, interaction.guild_id or 0, target.id, target.display_name)
+
+
+EXTRA_SLASH = [profile_slash, top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
