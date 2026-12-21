@@ -6,8 +6,9 @@ pruning, a transposition table and centre-first move ordering. Levels differ in 
     easy    1 move ahead, often misses a block or an easy win, and plays a random move 4 times in 10
     medium  3 moves ahead, plays a random move about 1 time in 8
     hard    iterative deepening for up to 3 seconds
-    expert  iterative deepening for up to 8 seconds (nearly perfect play)
+    expert  iterative deepening for up to 8 seconds (nearly perfect play, with a few near-best slips in the opening)
 """
+import os
 import random
 import time
 from typing import Optional
@@ -23,6 +24,19 @@ WIN_SCORE = 10_000
 
 # (level) -> (max depth, seconds, chance of a random move)
 LEVELS = {"easy": (1, 1.0, 0.40), "medium": (3, 2.0, 0.12), "hard": (12, 3.0, 0.0), "expert": (42, 8.0, 0.0)}
+
+
+# Expert's opening slips: in its first 4 moves (8 or fewer pieces on the board) it picks a near-best move instead of the
+# top one with this chance. Set the optional environment variable EXPERT_SLIP to 0 to switch it off (or 0.5 for more slips).
+def _slip_chance() -> float:
+    try:
+        return max(0.0, min(1.0, float(os.environ.get("EXPERT_SLIP", "0.3"))))
+    except ValueError:
+        return 0.3
+
+
+SLIP_MARGIN = 8        # a slip may be at most this many search points worse than the best move
+SLIP_PIECES = 8        # slips only happen while the board has at most this many pieces
 
 
 def _windows() -> list[int]:
@@ -182,6 +196,12 @@ def choose_column(game: "fr.FourRowGame", level: str, rng: Optional[random.Rando
     if not best_scores:
         return rng.choice(open_cols)
     top = max(best_scores.values())
+    if level == "expert" and bin(me | other).count("1") <= SLIP_PIECES and rng.random() < _slip_chance():
+        sure_win = top >= WIN_SCORE - 60
+        near = [c for c, v in best_scores.items() if 0 < c < COLS - 1 and v < top and v >= top - SLIP_MARGIN and v > -(WIN_SCORE - 60)
+                and (not sure_win or v >= WIN_SCORE - 60)]
+        if near:
+            return rng.choice(near)
     choices = [c for c, s in best_scores.items() if s == top]
     if level in ("easy", "medium") and len(choices) > 1:
         return rng.choice(choices)              # the weaker bots vary their play among equally good moves
