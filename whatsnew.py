@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "3.4",
+        "title": "Play Pocho against the bot",
+        "sections": [
+            ("🤖 Solo Pocho", [
+                "Type `P start bot` (or `/pocho start` with bot: yes) for a two-player game against the bot. It plays a decent game but can be beaten.",
+                "Games against the bot don't count in stats, ranks or leaderboards.",
+            ]),
+        ],
+    },
+    {
         "version": "3.3",
         "title": "Daily chess puzzle",
         "sections": [

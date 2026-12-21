@@ -413,6 +413,8 @@ class Session:
         self.excused: set[int] = set()  # removed by the owner: no Elo change
         self.donation: Optional["Donation"] = None  # a missed-Pocho card donation in progress
         self.rating_result: dict[int, tuple[int, int]] = {}  # user -> (old Elo, new Elo)
+        self.solo_bot: Optional[int] = None  # solo mode: the bot's own seat (no stats, no rematch, no ranked)
+        self.bot_task: Optional[asyncio.Task] = None
 
     @property
     def max_players(self) -> int:
@@ -706,6 +708,8 @@ def start_clock(s: Session) -> None:
     cancel_clock(s)
     if s.turn_seconds <= 0 or s.game is None or s.game.winner is not None or s.donation is not None:
         return
+    if s.solo_bot is not None and s.game.current == s.solo_bot:
+        return  # the bot moves by itself
     s.turn_no += 1
     s.deadline = time.time() + s.turn_seconds
     s.timer = asyncio.create_task(turn_clock(s, s.turn_no))
@@ -732,7 +736,7 @@ def sync_calls(s: Session, actor: Optional[int] = None) -> None:
     for uid in list(s.call_pending):
         if uid not in g.hands or len(g.hands[uid]) != 1:
             cancel_call(s, uid)
-    if actor in g.hands and len(g.hands[actor]) == 1 and actor not in s.call_pending:
+    if actor in g.hands and actor != s.solo_bot and len(g.hands[actor]) == 1 and actor not in s.call_pending:
         s.call_pending[actor] = (
             time.time() + s.call_seconds,
             asyncio.create_task(pocho_clock(s, actor)),
@@ -1032,7 +1036,7 @@ async def refresh(s: Session) -> None:
     slots = all_slots(s)
     if done:
         cancel_clock(s)
-        if not s.cross:  # cross-server matches have no rematch
+        if not s.cross and s.solo_bot is None:  # cross-server and bot games have no rematch
             last_games[s.channel_id] = list(g.players)
             last_call_rule[s.channel_id] = s.call_rule
             last_ranked[s.channel_id] = s.ranked
@@ -1040,22 +1044,23 @@ async def refresh(s: Session) -> None:
         await cancel_donation(s)
         if s.ranked:
             apply_ranked_result(s)
-        history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at,
-                       ranked=s.ranked)
-        record_pocho_win(s.start_players or g.players, g.winner)
+        if s.solo_bot is None:  # games against the bot don't count
+            history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at,
+                           ranked=s.ranked)
+            record_pocho_win(s.start_players or g.players, g.winner)
     else:
         start_clock(s)  # sets the deadline shown on the table
     new_slots = []
     for index, (old_message, old_view) in enumerate(slots):
         if done:
-            new_view = None if s.cross else RematchView(s.channel_id)
+            new_view = None if (s.cross or s.solo_bot is not None) else RematchView(s.channel_id)
         else:
             new_view = TableView(s)
         kwargs = {"embed": table_embed(s), "file": table_file(g)}
         if new_view is not None:
             kwargs["view"] = new_view
         # a real message mention, so the player gets a notification (in their own server)
-        if not done and (not s.home or s.home.get(g.current) == old_message.channel.id):
+        if not done and g.current != s.solo_bot and (not s.home or s.home.get(g.current) == old_message.channel.id):
             kwargs["content"] = f"<@{g.current}> it's your turn."
             kwargs["allowed_mentions"] = discord.AllowedMentions(users=[discord.Object(id=g.current)])
         try:
@@ -1087,6 +1092,8 @@ async def refresh(s: Session) -> None:
     s.mirror_slots = new_slots[1:]
     if done:
         unregister(s)
+    else:
+        schedule_bot_turn(s)
 
 
 async def act(s: Session, interaction: discord.Interaction, fn, reply=None, followup=False) -> bool:
@@ -1643,7 +1650,7 @@ async def end_session(s: Session) -> None:
         cancel_clock(s)
         cancel_calls(s)
         await cancel_donation(s)
-        if s.game is not None and s.game.winner is None:
+        if s.game is not None and s.game.winner is None and s.solo_bot is None:
             history.record(s.guild_id, s.channel_id, s.start_players, None, s.started_at, ranked=s.ranked)
         for message, view in all_slots(s):
             if view:
@@ -1708,8 +1715,12 @@ async def remove_everywhere(uid: int) -> int:
     name="start",
     description="Open a lobby, or (as the host) start the game once 2 to 8 players have joined",
 )
-async def start_cmd(interaction: discord.Interaction):
+@app_commands.describe(bot="Play a solo game against the bot instead")
+async def start_cmd(interaction: discord.Interaction, bot: bool = False):
     await interaction.response.defer(ephemeral=True)
+    if bot:
+        error = await start_solo(interaction.channel, interaction.user.id)
+        return await interaction.followup.send(error or "Game started against the bot!", ephemeral=True)
     error, what = await start_or_open(interaction.channel, interaction.user.id)
     if error:
         text = error
@@ -1834,6 +1845,7 @@ _include("bot_minigames")
 _include("bot_history")
 _include("bot_profile")
 _include("bot_puzzle")
+_include("bot_pochobot")
 
 
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
@@ -2627,6 +2639,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"**Commands** (start them with `{P.bare}`, like `{P}draw`)\n"
             f"`{P}start`: open a lobby in this channel. Once 2 to {MAX_PLAYERS} players have "
             f"joined, the host types it again to begin\n"
+            f"`{P}start bot`: play a solo game against the bot (it doesn't count in stats)\n"
             f"`{P}join`: join the lobby\n"
             f"`{P}hand`: your cards, sent to your DMs\n"
             f"`{P}play red 5`: play a card (`{P}play blue skip`, `{P}play red +2`, "
@@ -3697,6 +3710,10 @@ async def handle_prefix(message: discord.Message) -> bool:
             await reply_temp(message, error)
     elif command in ("rules", "help"):
         await send_embed(message, rules_embed())
+    elif command == "start" and rest.strip().lower() == "bot":
+        error = await start_solo(message.channel, uid)
+        if error:
+            await reply_temp(message, error)
     elif command == "start":
         error, what = await start_or_open(message.channel, uid)
         if error:
