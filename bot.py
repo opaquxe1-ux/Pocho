@@ -21,6 +21,7 @@ Environment variables:
   FOURROW_FILE / FOURROW_STATS_FILE (optional) 4 in a Row games in progress / stats
   FOURROW_IDLE_MINUTES (optional) minutes a player may take per move in 4 in a Row before forfeiting (default 30)
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
+  ERRORS_FILE    (optional) where the saved error log for `P debug` goes (default errors.json)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
   RATINGS_FILE   (optional) where ranked Elo is saved (default ratings.json)
@@ -57,6 +58,7 @@ import chess_ai as ca
 import fourrow as fr
 import winemojis as wl
 import nuke as nk
+import errorlog as errlog
 import fourrow_ai as fr_ai
 import fourrow_render as fr_render
 import whatsnew
@@ -369,7 +371,9 @@ class PochoTree(app_commands.CommandTree):
     async def on_error(self, interaction, error) -> None:
         if isinstance(error, app_commands.CheckFailure):
             return
-        note_error("slash command", getattr(error, "original", error))
+        cmd = getattr(interaction, "command", None)
+        name = getattr(cmd, "qualified_name", None)
+        note_error(f"/{name}" if isinstance(name, str) else "slash command", getattr(error, "original", error), event_context([interaction]))
         await super().on_error(interaction, error)
 
 
@@ -440,13 +444,27 @@ last_games: dict[int, list[int]] = {}  # channel -> players of the last finished
 bot_client: Optional[discord.Client] = None
 BOOT_TIME = time.time()
 loop_tasks: dict = {}   # background loops, so `P debug` can tell if one has died
-recent_errors: deque = deque(maxlen=5)  # (time, where, error type): never the error text
+ERRORS_PATH = os.environ.get("ERRORS_FILE", "errors.json")
+errorlog = errlog.ErrorLog(ERRORS_PATH)   # saved, so it survives restarts
 
 
-def note_error(where: str, err: Optional[BaseException]) -> None:
-    """Remember that something failed, for the owner's debug command. Only the kind of error is
-    kept, since error messages could contain private details."""
-    recent_errors.append((time.time(), where, type(err).__name__ if err else "Error"))
+def note_error(where: str, err: Optional[BaseException], ctx: str = "") -> None:
+    """Remember that something failed, for the owner's `P debug`: the kind, a cleaned-up message (secrets
+    blanked out), where in the code it happened and how often. `ctx` is where it came from, like a server id."""
+    try:
+        errorlog.record(where, err, ctx)
+    except Exception as problem:   # the log must never cause an error of its own
+        print("Couldn't log an error:", type(problem).__name__)
+
+
+def event_context(args) -> str:
+    """'server 123 channel 456' for an error that came from a message or button press."""
+    for a in args:
+        guild = getattr(getattr(a, "guild", None), "id", None) or getattr(a, "guild_id", None)
+        channel = getattr(getattr(a, "channel", None), "id", None) or getattr(a, "channel_id", None)
+        if isinstance(guild, int) or isinstance(channel, int):
+            return " ".join(x for x in (f"server {guild}" if isinstance(guild, int) else "", f"channel {channel}" if isinstance(channel, int) else "") if x)
+    return ""
 queue = Queue()  # the cross-server ranked queue
 MENTION = re.compile(r"<@!?(\d+)>")
 
@@ -1359,7 +1377,7 @@ class PochoBot(discord.Client):
         )
 
     async def on_error(self, event_method: str, *args, **kwargs):
-        note_error(event_method, sys.exc_info()[1])
+        note_error(event_method, sys.exc_info()[1], event_context(args))
         await super().on_error(event_method, *args, **kwargs)
 
     async def on_message(self, message: discord.Message):
@@ -1472,6 +1490,8 @@ def make_client(message_content: bool) -> PochoBot:
     client = PochoBot(message_content)
     bot_client = client
     client.tree.add_command(pocho)
+    for extra in EXTRA_SLASH:   # defined in bot_slash.py
+        client.tree.add_command(extra)
     return client
 
 
@@ -2643,7 +2663,8 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}prefix`: see or change the command prefix\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
-        f"`{P}commands [pocho|ms|chess|4row|more]`: this help"
+        f"`{P}commands [pocho|ms|chess|4row|more]`: this help\n"
+        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/nuke`, `/commands`, `/whatsnew`"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -2737,7 +2758,7 @@ OWNER_HELP = (
     f"`{PREFIX}enable pocho|chess|minesweeper|4row [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
     f"`{PREFIX}servers`: every server the bot is in, with its ID\n"
     f"`{PREFIX}server [id]`: one server's setup: prefix, turned-off games, games running, and the bot's permissions (this server if no ID)\n"
-    f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups, recent errors\n"
+    f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups and the saved error log (with messages and where in the code). `{PREFIX}debug clear` empties it\n"
     f"`{PREFIX}addelo @user 500`: give ranked {RATING_NAME} (a negative number removes it)\n"
     f"`{PREFIX}setelo @user 1500`: set someone's ranked {RATING_NAME} exactly\n"
     f"`{PREFIX}coown galaxy @user`: make them a co-owner of a cosmetic (they can share it and take the share back). `{PREFIX}uncoown galaxy @user` demotes them to access only. `all` works instead of a name\n"
@@ -3043,11 +3064,15 @@ def debug_text() -> str:
         f"Banned or blacklisted: {len(blocklist.blacklisted) + len(blocklist.active_bans())}",
         f"Python {sys.version.split()[0]}   discord.py {discord.__version__}",
     ]
-    if recent_errors:
-        lines.append("Recent errors (newest last):")
-        lines += [
-            f"• <t:{int(t)}:R> {where}: {kind}" for t, where, kind in recent_errors
-        ]
+    if errorlog.entries:
+        shown = errorlog.entries[-6:]
+        lines.append(f"Recent errors (newest last, {len(shown)} of {len(errorlog.entries)}; `{PREFIX}debug clear` empties the list):")
+        for e in shown:
+            head = f"• <t:{int(e['t'])}:R> **{e['where']}**: {e['kind']}" + (f" ×{e['n']}" if e.get("n", 1) > 1 else "")
+            lines.append(head)
+            detail = " · ".join(x for x in (f"`{e['msg']}`" if e.get("msg") else "", f"in `{e['loc']}`" if e.get("loc") else "", e.get("ctx", "")) if x)
+            if detail:
+                lines.append(f"  {detail}")
     else:
         lines.append("Recent errors: none")
     return "\n".join(lines)
@@ -3268,6 +3293,8 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         return await send_info(message, server_info_text(guild), "Server")
 
     if command == "debug":
+        if rest.strip().lower() == "clear":
+            return await say(f"🧹 Cleared {errorlog.clear()} logged errors.")
         return await send_info(message, debug_text())
 
     if command == "noprefix":
@@ -3744,6 +3771,9 @@ async def prefix_hand(message: discord.Message, s: Session) -> None:
 # ---------------------------------------------------------------------------
 # Startup
 # ---------------------------------------------------------------------------
+
+_include("bot_slash")   # the extra slash commands (needs everything above, so it comes last)
+
 
 def main() -> None:
     global prefix_enabled

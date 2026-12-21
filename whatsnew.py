@@ -12,6 +12,15 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "2.8",
+        "title": "More slash commands",
+        "sections": [
+            ("⌨️ Slash commands", [
+                "`/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/nuke`, `/commands` and `/whatsnew` now work as slash commands too.",
+            ]),
+        ],
+    },
+    {
         "version": "2.7",
         "title": "Help pages, 4 new chess boards and an emoji limit",
         "sections": [
