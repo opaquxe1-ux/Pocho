@@ -346,7 +346,7 @@ async def fr_play(channel, uid: int, col: int, interaction=None, ack=None) -> Op
 
 
 async def fr_start_bot(channel, uid: int, level: str, interaction=None) -> Optional[str]:
-    level = level.lower() or "medium"
+    level = level.lower() or "easy"
     if level not in ca.LEVEL_ID:
         return f"❌ Pick a level: easy, medium, hard or expert. Example: `{PREFIX}4row bot hard`."
     error, game = fr_new(uid, ca.LEVEL_ID[level], channel.id, level)

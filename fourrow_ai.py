@@ -3,8 +3,8 @@
 Boards are bitboards (7 bits per column: 6 cells plus a spare bit on top). The search is negamax with alpha-beta
 pruning, a transposition table and centre-first move ordering. Levels differ in how deep and how long it looks:
 
-    easy    2 moves ahead, and plays a random move now and then
-    medium  4 moves ahead
+    easy    1 move ahead, often misses a block or an easy win, and plays a random move 4 times in 10
+    medium  3 moves ahead, plays a random move about 1 time in 8
     hard    iterative deepening for up to 3 seconds
     expert  iterative deepening for up to 8 seconds (nearly perfect play)
 """
@@ -22,7 +22,7 @@ BOARD_MASK = BOTTOM * ((1 << ROWS) - 1)         # every real cell
 WIN_SCORE = 10_000
 
 # (level) -> (max depth, seconds, chance of a random move)
-LEVELS = {"easy": (2, 1.0, 0.25), "medium": (4, 2.0, 0.0), "hard": (12, 3.0, 0.0), "expert": (42, 8.0, 0.0)}
+LEVELS = {"easy": (1, 1.0, 0.40), "medium": (3, 2.0, 0.12), "hard": (12, 3.0, 0.0), "expert": (42, 8.0, 0.0)}
 
 
 def _windows() -> list[int]:
@@ -158,7 +158,7 @@ def choose_column(game: "fr.FourRowGame", level: str, rng: Optional[random.Rando
         return open_cols[0]
     # always take a win, and always block a loss (even the easy bot sees one move ahead)
     for col, bit in _playable(me | other):
-        if has_four(me | bit):
+        if has_four(me | bit) and not (level == "easy" and rng.random() < 0.25):   # the easy bot sometimes misses a win
             return col
     blocks = [col for col, bit in _playable(me | other) if has_four(other | bit)]
     if blocks and rng.random() >= blunder:
