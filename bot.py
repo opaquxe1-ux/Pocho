@@ -2227,7 +2227,7 @@ def owned_command(uid: int, rest: str) -> str:
     """P owned: your own cosmetics, with (co) next to the ones you co-own. The bot owner can add names (P owned @user)
     to see theirs."""
     if not rest.strip():
-        return "**Your cosmetics**\n" + (owned_lines(uid) or "You don't own any cosmetics yet.")
+        return owned_lines(uid) or "You don't own any cosmetics yet."
     if uid != OWNER_ID:
         return f"❌ `{PREFIX}owned` only shows your own cosmetics. Send it on its own."
     users = []
@@ -2270,6 +2270,47 @@ def share_command(uid: int, rest: str, grant: bool) -> str:
                 else:
                     lines.append(f"✅ <@{target}> no longer has **{name}**.")
     return "\n".join(lines)
+
+
+def purge_command(uid: int, rest: str) -> str:
+    """P purge galaxy: take access from everyone except co-owners. Owner and co-owners of the cosmetic only."""
+    users, game, words = cos_split_words(rest)
+    if users:
+        return f"❌ `{PREFIX}purge` removes everybody, no names needed. To remove one person use `{PREFIX}unshare`."
+    items, error = cos_items_named(uid, game, words, need_share=True)
+    if error:
+        return error
+    lines = []
+    for item in items:
+        name = cos.ITEMS[item]["name"]
+        removed = cosmetic_store.purge(item)
+        if not removed:
+            lines.append(f"Nobody had plain access to **{name}**.")
+            continue
+        shown = ", ".join(f"<@{u}>" for u in removed[:15]) + (f" and {len(removed) - 15} more" if len(removed) > 15 else "")
+        lines.append(f"🧹 Removed access to **{name}** from **{len(removed)}** {'person' if len(removed) == 1 else 'people'}: {shown}")
+    note = "\nCo-owners kept their access. People with the tester badge keep Tester until the badge is removed."
+    return "\n".join(lines) + (note if any("Removed" in ln for ln in lines) else "")
+
+
+COS_TITLES = {"equip": "🎨 Equip", "unequip": "🎨 Unequip", "share": "🔑 Share", "unshare": "🔑 Unshare",
+              "coown": "🤝 Co-owner", "uncoown": "🤝 Co-owner", "access": "🔐 Access", "owned": "🎒 Your cosmetics",
+              "purge": "🧹 Purge"}
+
+
+def cos_reply_embed(command: str, text: str) -> discord.Embed:
+    """A command's answer as an embed: red when it all failed, orange when some did, green for success."""
+    lines = [ln for ln in text.split("\n") if ln.strip()]
+    bad = [ln for ln in lines if ln.startswith("❌")]
+    if command in ("access", "owned"):
+        color = discord.Color.red() if lines and len(bad) == len(lines) else discord.Color.blurple()
+    elif lines and len(bad) == len(lines):
+        color = discord.Color.red()
+    elif bad:
+        color = discord.Color.orange()
+    else:
+        color = discord.Color.green()
+    return discord.Embed(title=COS_TITLES.get(command, "🎨 Cosmetics"), description=text[:4000], color=color)
 
 
 def coown_command(uid: int, rest: str, add: bool) -> str:
@@ -3768,7 +3809,7 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji",
-    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -3967,7 +4008,7 @@ def commands_text(uid: int) -> str:
         f"`{PREFIX}chess resign`, `{PREFIX}chess draw` (offer or accept), `{PREFIX}chess decline`, `{PREFIX}chess board` (show it again)\n"
         f"`{PREFIX}lb chess`: most wins. `/pocho chess`: the slash version"
         "\n\n**Cosmetics**\n"
-        f"`{PREFIX}inv`: your cosmetics. `{PREFIX}equip chess galaxy` / `{PREFIX}unequip chess`: wear or remove one. `{PREFIX}owned`: what you own. Owners and co-owners also have `{PREFIX}share`, `{PREFIX}unshare`, `{PREFIX}access`"
+        f"`{PREFIX}inv`: your cosmetics. `{PREFIX}equip chess galaxy` / `{PREFIX}unequip chess`: wear or remove one. `{PREFIX}owned`: what you own. Owners and co-owners also have `{PREFIX}share`, `{PREFIX}unshare`, `{PREFIX}purge`, `{PREFIX}access`"
     )
     return text
 
@@ -4003,6 +4044,7 @@ OWNER_HELP = (
     f"`{PREFIX}coown galaxy @user`: make them a co-owner of a cosmetic (they can share it and take the share back). `{PREFIX}uncoown galaxy @user` demotes them to access only. `all` works instead of a name\n"
     f"`{PREFIX}share galaxy @user`, `{PREFIX}unshare galaxy @user`: give or remove access (`{PREFIX}unshare` on a co-owner removes everything). `{PREFIX}access galaxy` lists who has it\n"
     f"`{PREFIX}owned @user`: see what cosmetics someone owns (several names work)\n"
+    f"`{PREFIX}purge galaxy`: take access away from everyone at once; co-owners keep theirs (co-owners can purge too)\n"
     f"`{PREFIX}backup`: back up the bans, roles, game history and ranked ratings to GitHub right now\n"
     f"`{PREFIX}commands`: the normal commands (for everyone)\n"
     f"`{PREFIX}oc` (same as `{PREFIX}owner commands`): DM you this list\n"
@@ -4374,8 +4416,8 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         return await send_owner_help(message, args, say)
 
     if command in ("coown", "uncoown"):
-        return await message.channel.send(
-            coown_command(message.author.id, rest, add=command == "coown"), allowed_mentions=NO_PINGS)
+        reply = coown_command(message.author.id, rest, add=command == "coown")
+        return await message.channel.send(embed=cos_reply_embed(command, reply), allowed_mentions=NO_PINGS)
 
     if command == "bans":
         lines = []
@@ -4606,11 +4648,11 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "move", "winemoji",
-    "disable", "enable", "timed", "server", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned",
+    "disable", "enable", "timed", "server", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge",
 }
 
 
-COSMETIC_ARG_COMMANDS = {"equip", "unequip", "share", "unshare", "access", "coown", "uncoown"}
+COSMETIC_ARG_COMMANDS = {"equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "purge"}
 
 
 def looks_like_cosmetic_args(rest: str) -> bool:
@@ -4786,17 +4828,19 @@ async def handle_prefix(message: discord.Message) -> bool:
     elif command in ("inv", "inventory"):
         await message.channel.send(embed=cos_inventory_embed(uid))
     elif command == "owned":
-        await message.channel.send(owned_command(uid, rest), allowed_mentions=NO_PINGS)
-    elif command in ("equip", "unequip", "share", "unshare", "access"):
+        await message.channel.send(embed=cos_reply_embed("owned", owned_command(uid, rest)), allowed_mentions=NO_PINGS)
+    elif command in ("equip", "unequip", "share", "unshare", "access", "purge"):
         if command == "equip":
             reply = equip_command(uid, rest)
         elif command == "unequip":
             reply = unequip_command(uid, rest)
         elif command in ("share", "unshare"):
             reply = share_command(uid, rest, grant=command == "share")
+        elif command == "purge":
+            reply = purge_command(uid, rest)
         else:
             reply = access_command(uid, rest)
-        await message.channel.send(reply, allowed_mentions=NO_PINGS)
+        await message.channel.send(embed=cos_reply_embed(command, reply), allowed_mentions=NO_PINGS)
     elif command in ("whatsnew", "changelog"):
         await message.channel.send(embeds=whatsnew_embeds(whatsnew.ENTRIES[:1]))
     elif command == "chess":

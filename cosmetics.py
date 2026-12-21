@@ -158,6 +158,17 @@ class Cosmetics:
             self._save()
         return was
 
+    def purge(self, item: str) -> list[int]:
+        """Take access away from everyone except co-owners (and the owner). Returns who lost it."""
+        entry = self._entry(item)
+        removed = [u for u in entry["users"] if u not in entry["co"]]
+        entry["users"] = [u for u in entry["users"] if u in entry["co"]]
+        for uid in removed:
+            self._unequip_if_locked(uid, item)
+        if removed:
+            self._save()
+        return removed
+
     def make_coowner(self, item: str, uid: int) -> bool:
         entry = self._entry(item)
         uid = int(uid)
