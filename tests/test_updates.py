@@ -114,7 +114,7 @@ async def main():
     m = msg("p disable ms <#8> <#999999999999999999>", OWNER, other); await bot.handle_prefix(m); assert "Nothing was changed" in etext(m.channel.send.call_args) and not bot.is_disabled("mines", 8)
     m = msg("p enable chess <#9>", OWNER, other); await bot.handle_prefix(m); assert not bot.is_disabled("chess", 9)
     m = msg("p disable chess <#999999999999999999>", OWNER, other); await bot.handle_prefix(m); assert "can't see" in etext(m.channel.send.call_args)
-    m = msg("p disable tictactoe", OWNER, other); await bot.handle_prefix(m); assert "Say which game" in etext(m.channel.send.call_args)
+    m = msg("p disable checkers", OWNER, other); await bot.handle_prefix(m); assert "Say which game" in etext(m.channel.send.call_args)
     m = msg("p disable", OWNER, other); await bot.handle_prefix(m); assert "Say which game" in etext(m.channel.send.call_args)
     bot.bot_client = pc
     for game in ("pocho", "chess", "minesweeper"):

@@ -12,6 +12,19 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "2.9",
+        "title": "Two new games: Tic-Tac-Toe and Battleship",
+        "sections": [
+            ("❌⭕ Tic-Tac-Toe", [
+                "`P ttt @user` challenges someone, `P ttt` opens a game anyone can accept, and `P ttt bot hard` plays the bot (hard never loses). The board is the buttons: press a cell, or type 1 to 9.",
+            ]),
+            ("🚢 Battleship", [
+                "`P bs @user` or `P bs bot hard`. Your five ships are placed at random: press **My fleet** to see them privately and reshuffle until the first shot. On your turn type a spot like `B4`, or press **Fire**. Sink all five ships to win.",
+                "`P lb ttt` and `P lb bs` show the leaderboards, `P commands ttt` and `P commands bs` the help, and server admins can switch them with `P disable ttt` / `P disable bs`. Slash versions: `/tictactoe` and `/battleship`.",
+            ]),
+        ],
+    },
+    {
         "version": "2.8",
         "title": "More slash commands",
         "sections": [
