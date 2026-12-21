@@ -39,6 +39,7 @@ def fr_result_text(game: "fr.FourRowGame") -> str:
 
 
 def fr_finish(game: "fr.FourRowGame") -> None:
+    record_game("4row", game)
     for uid in game.players:
         if fr_games.get(uid) is game:
             fr_games.pop(uid, None)
@@ -399,6 +400,8 @@ async def fr_command(channel, uid: int, arg: str, interaction=None) -> Optional[
     """`P 4row [@user | bot [level] | resign | board | top | <column>]`. Returns an error text, or None when handled."""
     word, _, extra = arg.strip().partition(" ")
     word = word.lower()
+    if word in ("history", "hist", "replay"):
+        return await history_command(channel, uid, "4row", "replay" if word == "replay" else "history", extra, interaction)
     if word in ("resign", "quit", "forfeit", "board", "show") or word.isdigit():
         game = fr_games.get(uid)
         if game is not None and game.channel_id != channel.id:

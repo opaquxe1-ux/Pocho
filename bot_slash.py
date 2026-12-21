@@ -111,4 +111,35 @@ async def whatsnew_slash_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(embeds=whatsnew_embeds(whatsnew.ENTRIES[:1]))
 
 
-EXTRA_SLASH = [cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
+def _mini_slash(kit, name: str, description: str, move_label: str, move_hint: str):
+    """/tictactoe and /battleship: challenge someone or the bot, move, resign, show the game, leaderboard."""
+    @app_commands.command(name=name, description=description)
+    @app_commands.describe(action="What to do", opponent="Who to challenge (leave empty for an open game)", level="Bot strength",
+                           move=f"{move_label} ({move_hint})")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="challenge", value="challenge"), app_commands.Choice(name="play the bot", value="bot"),
+        app_commands.Choice(name="move", value="move"), app_commands.Choice(name="resign", value="resign"),
+        app_commands.Choice(name="show the game", value="board"), app_commands.Choice(name="leaderboard", value="top"),
+        app_commands.Choice(name="my game history", value="history"), app_commands.Choice(name="replay my last game", value="replay")],
+        level=[app_commands.Choice(name=n.title(), value=n) for n in ("easy", "medium", "hard", "expert")])
+    async def command(interaction: discord.Interaction, action: str, opponent: Optional[discord.User] = None,
+                      level: Optional[str] = None, move: Optional[str] = None):
+        uid = interaction.user.id
+        if action == "challenge":
+            error = await kit.challenge(interaction.channel, uid, opponent.id if opponent else None, interaction)
+        elif action == "bot":
+            error = await kit.start_bot(interaction.channel, uid, level or "", interaction)
+        elif action == "move":
+            parsed = kit.parse_move(move or "")
+            error = await kit.play(interaction.channel, uid, parsed, interaction) if parsed is not None else f"❌ {kit.move_help()}"
+        else:
+            error = await kit.command(interaction.channel, uid, action, interaction)
+        if error:
+            await interaction.response.send_message(error, ephemeral=True)
+    return command
+
+
+tictactoe_slash = _mini_slash(ttt_kit, "tictactoe", "Tic-Tac-Toe: challenge someone or the bot, play, resign", "Cell", "1 to 9")
+battleship_slash = _mini_slash(bs_kit, "battleship", "Battleship: challenge someone or the bot, fire, resign", "Spot", "like B4")
+
+EXTRA_SLASH = [tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]

@@ -21,3 +21,8 @@ winemoji_library.json
 fourrow_games.json
 fourrow_stats.json
 errors.json
+tictactoe_games.json
+tictactoe_stats.json
+battleship_games.json
+battleship_stats.json
+game_log.json

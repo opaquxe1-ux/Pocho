@@ -106,7 +106,7 @@ class Updater:
                         f.write(data)
             env = dict(os.environ)
             for key in ("ACTIVE_FILE", "HISTORY_FILE", "BLOCKLIST_FILE", "ROLES_FILE", "RATINGS_FILE",
-                        "PREFIXES_FILE", "FLAGS_FILE", "RESTART_FILE", "MINES_FILE", "MINES_SETTINGS_FILE", "CHESS_FILE", "CHESS_STATS_FILE", "CHESS_SETTINGS_FILE", "WINEMOJI_FILE", "WINEMOJI_LIBRARY_FILE", "COSMETICS_FILE", "FOURROW_FILE", "FOURROW_STATS_FILE", "WHATSNEW_FILE", "ERRORS_FILE"):
+                        "PREFIXES_FILE", "FLAGS_FILE", "RESTART_FILE", "MINES_FILE", "MINES_SETTINGS_FILE", "CHESS_FILE", "CHESS_STATS_FILE", "CHESS_SETTINGS_FILE", "WINEMOJI_FILE", "WINEMOJI_LIBRARY_FILE", "COSMETICS_FILE", "FOURROW_FILE", "FOURROW_STATS_FILE", "WHATSNEW_FILE", "ERRORS_FILE", "TICTACTOE_FILE", "TICTACTOE_STATS_FILE", "BATTLESHIP_FILE", "BATTLESHIP_STATS_FILE", "GAMELOG_FILE"):
                 env[key] = os.path.join(tmp, key.lower() + ".tmp")
             for key in ("DISCORD_TOKEN", "BACKUP_REPO", "BACKUP_TOKEN", "UPDATE_TOKEN"):
                 env.pop(key, None)  # the test import needs no secrets
