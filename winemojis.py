@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+import urllib.error
 import urllib.request
 from typing import Optional
 
@@ -21,17 +22,30 @@ def parse_custom(text: str) -> Optional[tuple[bool, str, int]]:
     return (bool(m.group(1)), m.group(2), int(m.group(3))) if m else None
 
 
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; PochoBot/1.0; +https://github.com/opaquxe1-ux/Pocho)", "Accept": "image/*,*/*;q=0.8"}
+HOSTS = ("https://cdn.discordapp.com", "https://media.discordapp.net")
+
+
 def fetch_image(emoji_id: int, animated: bool = False) -> bytes:
-    """Blocking: the emoji's picture from Discord's CDN. Raises ValueError with a readable reason."""
-    url = CDN.format(id=int(emoji_id), ext="gif" if animated else "png")
-    try:
-        with urllib.request.urlopen(url, timeout=8) as resp:  # noqa: S310 (fixed https host, numeric id)
-            data = resp.read(MAX_BYTES + 1)
-    except Exception:
-        raise ValueError("I couldn't download that emoji's picture.") from None
-    if len(data) > MAX_BYTES:
-        raise ValueError("That emoji's picture is over 256 KB.")
-    return data
+    """Blocking: the emoji's picture from Discord's CDN. Raises ValueError with a readable reason.
+    Discord refuses requests that carry Python's default User-Agent, so we send our own."""
+    ext = "gif" if animated else "png"
+    reason = "unknown error"
+    for host in HOSTS:
+        req = urllib.request.Request(f"{host}/emojis/{int(emoji_id)}.{ext}?size=128", headers=HEADERS)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 (fixed https hosts, numeric id)
+                data = resp.read(MAX_BYTES + 1)
+        except urllib.error.HTTPError as err:
+            reason = f"Discord answered {err.code}"
+            continue
+        except Exception as err:
+            reason = type(err).__name__
+            continue
+        if len(data) > MAX_BYTES:
+            raise ValueError("That emoji's picture is over 256 KB.")
+        return data
+    raise ValueError(f"I couldn't download that emoji's picture ({reason}).")
 
 
 class WinEmojiLibrary:
