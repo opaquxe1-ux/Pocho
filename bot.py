@@ -3539,7 +3539,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge",
+    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle",
 }
 
 
@@ -3606,6 +3606,12 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "owned that game" is just chat
     if command in COSMETIC_ARG_COMMANDS and rest and not looks_like_cosmetic_args(rest):
         return None   # "share the news" is just chat
+    if command == "start" and rest and rest.lower() != "bot":
+        return None   # "start the game" is just chat
+    if command == "profile" and rest and not (USER_TOKEN.fullmatch(rest.split()[0]) and len(rest.split()) == 1):
+        return None   # "profile pics are nice" is just chat
+    if command == "puzzle" and rest and rest.lower() not in ("top", "lb", "leaderboard", "board", "boards"):
+        return None   # "puzzle me this" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
     if command == "server" and rest and not re.fullmatch(r"\d{15,25}", rest):
