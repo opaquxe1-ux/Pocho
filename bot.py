@@ -3384,7 +3384,7 @@ class FrBoardView(GuardedView):
         self.game = game
         full = set(range(fr.COLS)) - set(game.open_columns())
         for c in range(fr.COLS):
-            b = discord.ui.Button(label=str(c + 1), style=discord.ButtonStyle.secondary, row=0 if c < 4 else 1,
+            b = discord.ui.Button(label=str(c + 1), style=discord.ButtonStyle.secondary, row=0 if c < 5 else 1,
                                   disabled=c in full)
             b.callback = self._drop(c)
             self.add_item(b)
