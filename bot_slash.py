@@ -119,7 +119,8 @@ def _mini_slash(kit, name: str, description: str, move_label: str, move_hint: st
     @app_commands.choices(action=[
         app_commands.Choice(name="challenge", value="challenge"), app_commands.Choice(name="play the bot", value="bot"),
         app_commands.Choice(name="move", value="move"), app_commands.Choice(name="resign", value="resign"),
-        app_commands.Choice(name="show the game", value="board"), app_commands.Choice(name="leaderboard", value="top")],
+        app_commands.Choice(name="show the game", value="board"), app_commands.Choice(name="leaderboard", value="top"),
+        app_commands.Choice(name="my game history", value="history"), app_commands.Choice(name="replay my last game", value="replay")],
         level=[app_commands.Choice(name=n.title(), value=n) for n in ("easy", "medium", "hard", "expert")])
     async def command(interaction: discord.Interaction, action: str, opponent: Optional[discord.User] = None,
                       level: Optional[str] = None, move: Optional[str] = None):

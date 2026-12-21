@@ -44,6 +44,7 @@ def chess_result_text(game: "cg.ChessGame") -> str:
 
 
 def chess_finish(game: "cg.ChessGame") -> None:
+    record_game("chess", game)
     for uid in game.players:
         if chess_games.get(uid) is game:
             chess_games.pop(uid, None)
@@ -517,6 +518,8 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
     """`P chess [@user | resign | draw | decline | board | top]`. Returns an error text, or None when handled."""
     word, _, extra = arg.strip().partition(" ")
     word = word.lower()
+    if word in ("history", "hist", "replay"):
+        return await history_command(channel, uid, "chess", "replay" if word == "replay" else "history", extra, interaction)
     if word in ("resign", "quit", "forfeit", "draw", "accept", "decline", "no", "board", "show"):
         game = chess_games.get(uid)
         if game is not None and game.channel_id != channel.id:

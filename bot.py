@@ -23,6 +23,7 @@ Environment variables:
   TICTACTOE_IDLE_MINUTES / BATTLESHIP_IDLE_MINUTES (optional) minutes a player may take per move before forfeiting (default 30 / 60)
   FOURROW_IDLE_MINUTES (optional) minutes a player may take per move in 4 in a Row before forfeiting (default 30)
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
+  GAMELOG_FILE   (optional) finished games kept for history and replays (default game_log.json)
   ERRORS_FILE    (optional) where the saved error log for `P debug` goes (default errors.json)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
@@ -132,7 +133,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH,
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"),
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -1821,6 +1822,7 @@ _include("bot_chess")
 
 _include("bot_fourrow")
 _include("bot_minigames")
+_include("bot_history")
 
 
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
@@ -2242,6 +2244,7 @@ async def mines_cmd(interaction: discord.Interaction, action: str, tiles: Option
     app_commands.Choice(name="move", value="move"),
     app_commands.Choice(name="resign", value="resign"), app_commands.Choice(name="draw", value="draw"),
     app_commands.Choice(name="show board", value="board"), app_commands.Choice(name="leaderboard", value="top"),
+    app_commands.Choice(name="my game history", value="history"), app_commands.Choice(name="replay my last game", value="replay"),
 ])
 @app_commands.choices(level=[app_commands.Choice(name=n, value=n) for n in ("easy", "medium", "hard", "expert")])
 async def chess_cmd(interaction: discord.Interaction, action: str, opponent: Optional[discord.User] = None,
@@ -2275,6 +2278,7 @@ async def chess_cmd(interaction: discord.Interaction, action: str, opponent: Opt
     app_commands.Choice(name="challenge", value="challenge"), app_commands.Choice(name="play the bot", value="bot"),
     app_commands.Choice(name="drop a disc", value="move"), app_commands.Choice(name="resign", value="resign"),
     app_commands.Choice(name="show board", value="board"), app_commands.Choice(name="leaderboard", value="top"),
+    app_commands.Choice(name="my game history", value="history"), app_commands.Choice(name="replay my last game", value="replay"),
 ])
 @app_commands.choices(level=[app_commands.Choice(name=n, value=n) for n in ("easy", "medium", "hard", "expert")])
 async def fourrow_cmd(interaction: discord.Interaction, action: str, opponent: Optional[discord.User] = None,
@@ -2659,6 +2663,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}chess bot [easy|medium|hard|expert]`: play against the bot (doesn't count in stats)\n"
             f"`{P}chess resign`, `{P}chess draw` (offer or accept), `{P}chess decline`, `{P}chess board` (show it again)\n"
             f"`{P}lb chess`: most wins\n"
+            f"`{P}chess history`: your last games. `{P}chess replay [number]`: watch one as a GIF\n"
             f"`{P}equip chess galaxy`: wear a board theme (see `{P}inv`)\n"
             f"`{P}winemoji think 🧠`: the bot's reaction to your typed move\n"
             f"`{P}disable chess`, `{P}enable chess`: server admins turn it off or on\n"
@@ -2673,6 +2678,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}4row resign`: give up\n"
             f"`{P}4row board`: show the board again\n"
             f"`{P}lb 4row`: most wins\n"
+            f"`{P}4row history`, `{P}4row replay [number]`: your last games, and a GIF replay\n"
             f"`{P}disable 4row`, `{P}enable 4row`: server admins turn it off or on\n"
             "`/pocho fourrow`: the slash version"
         )
@@ -2684,6 +2690,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             "On your turn press a cell, or type its number from 1 to 9 (left to right, top to bottom)\n"
             f"`{P}ttt resign`: give up. `{P}ttt board`: show the game again\n"
             f"`{P}lb ttt`: most wins\n"
+            f"`{P}ttt history`, `{P}ttt replay [number]`: your last games, and a GIF replay\n"
             f"`{P}disable ttt`, `{P}enable ttt`: server admins turn it off or on\n"
             "`/tictactoe`: the slash version"
         )
@@ -2696,6 +2703,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             "On your turn type a spot like `B4` (A1 to J10), or press **Fire**. Sink all five of their ships to win\n"
             f"`{P}bs resign`: give up. `{P}bs board`: show the game again\n"
             f"`{P}lb bs`: most wins\n"
+            f"`{P}bs history`, `{P}bs replay [number]`: your last games, and a GIF replay\n"
             f"`{P}disable bs`, `{P}enable bs`: server admins turn it off or on\n"
             "`/battleship`: the slash version"
         )

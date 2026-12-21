@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "3.0",
+        "title": "Game history and replays",
+        "sections": [
+            ("🎬 History & replays", [
+                "`P chess history`, `P 4row history`, `P ttt history` and `P bs history` list your last 10 finished games with a number for each.",
+                "`P chess replay` (or `P 4row replay 12`, `P ttt replay`, `P bs replay`) plays a game back as a GIF, move by move. Only the players can replay a game, so it's yours to share.",
+            ]),
+        ],
+    },
+    {
         "version": "2.9",
         "title": "Two new games: Tic-Tac-Toe and Battleship",
         "sections": [

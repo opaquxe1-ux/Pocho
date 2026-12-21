@@ -67,8 +67,8 @@ def _png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def render_public(game: BattleshipGame, names: tuple[str, str]) -> bytes:
-    """Both seas, ships hidden until sunk. `names` are short labels for the two players."""
+def render_public(game: BattleshipGame, names: tuple[str, str], reveal: bool = False) -> bytes:
+    """Both seas, ships hidden until sunk (all shown when `reveal`, for replays). `names` are short labels for the two players."""
     w = MARGIN_L * 2 + SIZE * CELL * 2 + 36
     h = MARGIN_T + SIZE * CELL + 18
     img = Image.new("RGB", (w, h), BG)
@@ -78,7 +78,7 @@ def render_public(game: BattleshipGame, names: tuple[str, str]) -> bytes:
     shooter = (len(game.moves) - 1) % 2 if game.moves else None   # who fired last (0 or 1): their shot is on the other sea
     for idx in (0, 1):
         ox = MARGIN_L + idx * (SIZE * CELL + 36)
-        _board(d, ox, MARGIN_T, f"{names[idx]}'s waters", game, idx, False,
+        _board(d, ox, MARGIN_T, f"{names[idx]}'s waters", game, idx, reveal,
                last if shooter is not None and 1 - shooter == idx else None, font, small)
     return _png(img)
 

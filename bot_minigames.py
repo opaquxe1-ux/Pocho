@@ -42,6 +42,7 @@ class MiniKit:
                 self.games.pop(uid, None)
 
     def finish(self, game) -> None:
+        record_game(self.key, game)
         self.drop(game)
         if not any(ca.is_bot(u) for u in game.players):   # games against the bot never count in stats
             self.stats.record(game.first, game.second, {"p0": "white", "p1": "black"}.get(game.result, "draw"))
@@ -257,6 +258,8 @@ class MiniKit:
         """`P <game> [@user | bot [level] | resign | board | top | <move>]`. Returns an error text, or None when handled."""
         word, _, extra = arg.strip().partition(" ")
         word = word.lower()
+        if word in ("history", "hist", "replay"):
+            return await history_command(channel, uid, self.key, "replay" if word == "replay" else "history", extra, interaction)
         move = self.parse_move(arg.strip()) if arg.strip() else None
         if word in ("resign", "quit", "forfeit", "board", "show") or move is not None:
             game = self.games.get(uid)
