@@ -10,7 +10,7 @@ def winemoji_text(uid: int) -> str:
             f"`{PREFIX}winemoji random` goes back to a random one.\n"
             f"🤔 Chess bot reaction (added to your typed move while it thinks): {win_emoji.get(uid, 'think') or CHESS_THINKING_EMOJI}\n"
             f"Change it: `{PREFIX}winemoji think 🧠`. `{PREFIX}winemoji think default` resets it.\n"
-            f"✨ Community emojis: `{PREFIX}winemoji list`, then `{PREFIX}winemoji <name>`. Submit your own: `{PREFIX}winemoji submit <custom emoji> name` (the owner approves it).")
+            f"✨ Community emojis: `{PREFIX}winemoji list`, then `{PREFIX}winemoji <name>`. Submit your own: `{PREFIX}winemoji submit <custom emoji> name` (the owner approves it; up to {wl.MAX_PER_USER} each).")
 
 
 def winemoji_command(uid: int, text: str) -> str:
@@ -193,7 +193,7 @@ async def winemoji_async(message: discord.Message, uid: int, rest: str) -> None:
                              "The owner reviews it before anyone can use it.")
         animated, src_name, src_id = wl.parse_custom(words[1])
         name = (words[2] if len(words) > 2 else src_name).lower()
-        error, rid = wm_lib.submit(uid, name, src_id, animated)
+        error, rid = wm_lib.submit(uid, name, src_id, animated, unlimited=(uid == OWNER_ID))
         if error:
             return await say(f"❌ {error}")
         req = wm_lib.request(rid)

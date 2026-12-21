@@ -61,8 +61,8 @@ async def main():
     m = await say("p history"); d = m.channel.send.call_args.kwargs["embed"].description; assert "ranked" in d and "won against" in d
     m = await say("p rank"); assert m.channel.send.call_args.kwargs["embed"].description
     m = await say("p commands"); e = m.channel.send.call_args.kwargs["embed"]; assert e.title == "Commands" and "`P start`" in e.description and "lb ranked" in e.description
-    m = await say("p oc v", OWNER); e = m.channel.send.call_args.kwargs["embed"]; assert e.title == "Owner commands" and "`P restart`" in e.description
-    m = await say("p oc", OWNER); e = m.author.send.call_args.kwargs["embed"]; assert e.title == "Owner commands"
+    m = await say("p oc v", OWNER); e = m.channel.send.call_args.kwargs["embed"]; assert e.title.startswith("Owner commands") and "`P ban @user" in e.description
+    m = await say("p oc", OWNER); e = m.author.send.call_args.kwargs["embed"]; assert e.title.startswith("Owner commands")
     m = await say("p stats nobody"); assert "Say who" in etext(m.channel.send.call_args) and "embed" not in m.channel.send.call_args.kwargs   # errors stay plain
     m = await say("p blacklist <@31>", OWNER); m = await say("p bans", OWNER); e = m.channel.send.call_args.kwargs["embed"]; assert e.title == "Bans and blacklist" and "[OWNER]" in e.footer.text
     m = await say("p remove <@31> f blacklist", OWNER)

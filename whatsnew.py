@@ -12,6 +12,21 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "2.7",
+        "title": "Help pages, 4 new chess boards and an emoji limit",
+        "sections": [
+            ("📖 Help pages", [
+                "`P commands` now has a page for each game: Pocho, Minesweeper, Chess, 4 in a Row and Settings & more. Use the menu under it, or jump straight to one with `P commands chess`.",
+            ]),
+            ("🎨 New chess boards", [
+                "Lava, Neon, Sakura and Ice: animated boards with embers, a neon grid, falling petals and snow. Ask the owner or a co-owner for access, then `P equip chess lava` (or neon, sakura, ice).",
+            ]),
+            ("✨ Winemoji", [
+                "Each player can now have up to 5 community victory emojis (approved plus waiting).",
+            ]),
+        ],
+    },
+    {
         "version": "2.6",
         "title": "A fun one: P nuke",
         "sections": [
