@@ -560,7 +560,7 @@ async def chess_command(channel, uid: int, arg: str, interaction=None) -> Option
             return "You have no chess game running."
         return await post_chess(channel, game, "Here's your board again.", interaction)
     if word in ("top", "lb", "leaderboard"):
-        embeds = info_embeds(chess_board_text())
+        embeds = info_embeds(period_board_text("chess", period_word(extra)) if period_word(extra) else chess_board_text())
         if interaction is not None:
             await interaction.response.send_message(embed=embeds[0], allowed_mentions=discord.AllowedMentions.none())
         else:

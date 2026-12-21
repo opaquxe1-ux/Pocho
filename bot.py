@@ -24,6 +24,7 @@ Environment variables:
   FOURROW_IDLE_MINUTES (optional) minutes a player may take per move in 4 in a Row before forfeiting (default 30)
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   GAMELOG_FILE   (optional) finished games kept for history and replays (default game_log.json)
+  PERIODSTATS_FILE (optional) daily and weekly win counts for the boards (default period_stats.json)
   ERRORS_FILE    (optional) where the saved error log for `P debug` goes (default errors.json)
   FLAGS_FILE     (optional) where small on/off settings (owner no-prefix mode) are saved (default flags.json)
   PREFIXES_FILE  (optional) where each server's custom prefix is saved (default prefixes.json)
@@ -133,7 +134,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"),
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"),
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -1040,6 +1041,7 @@ async def refresh(s: Session) -> None:
             apply_ranked_result(s)
         history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at,
                        ranked=s.ranked)
+        record_pocho_win(s.start_players or g.players, g.winner)
     else:
         start_clock(s)  # sets the deadline shown on the table
     new_slots = []
@@ -2631,7 +2633,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"Down to one card? Just type `pocho` (or `{P}pocho`) within {POCHO_SECONDS} seconds, or draw 2. "
             f"The host turns this on or off in the lobby with the button or `{P}call on` / `{P}call off`.\n"
             f"`{P}stats` (or `{P}stats @user`): casual and ranked stats, shown separately\n"
-            f"`{P}leaderboard` (`{P}lb`): casual top players here; `{P}lb ranked` for the ranked board\n"
+            f"`{P}leaderboard` (`{P}lb`): casual top players here; `{P}lb ranked` for the ranked board. `{P}lb weekly` / `{P}lb daily`: this week's or today's top winners across all games\n"
             f"`{P}history`: recent games\n"
             f"`{P}ranked`: open a ranked lobby (fixed rules, {RATING_NAME} and ranks)\n"
             f"`{P}queue`: search for a ranked match against players from any server (`{P}unqueue` cancels)\n"
@@ -2668,7 +2670,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}chess @user timed 15 30 15`: a one-off timed game (minutes, seconds, increment; 0 means no bonus)\n"
             f"`{P}chess bot [easy|medium|hard|expert]`: play against the bot (doesn't count in stats)\n"
             f"`{P}chess resign`, `{P}chess draw` (offer or accept), `{P}chess decline`, `{P}chess board` (show it again)\n"
-            f"`{P}lb chess`: most wins\n"
+            f"`{P}lb chess`: most wins (`{P}lb chess weekly` or `daily` for this week or today)\n"
             f"`{P}chess history`: your last games. `{P}chess replay [number]`: watch one as a GIF\n"
             f"`{P}equip chess galaxy`: wear a board theme (see `{P}inv`)\n"
             f"`{P}winemoji think 🧠`: the bot's reaction to your typed move\n"
@@ -2683,7 +2685,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             "On your turn press a column button or type 1 to 7\n"
             f"`{P}4row resign`: give up\n"
             f"`{P}4row board`: show the board again\n"
-            f"`{P}lb 4row`: most wins\n"
+            f"`{P}lb 4row`: most wins (`{P}lb 4row weekly` or `daily`)\n"
             f"`{P}4row history`, `{P}4row replay [number]`: your last games, and a GIF replay\n"
             f"`{P}disable 4row`, `{P}enable 4row`: server admins turn it off or on\n"
             "`/pocho fourrow`: the slash version"
@@ -2695,7 +2697,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}ttt bot [easy|medium|hard]`: play the bot (hard never loses)\n"
             "On your turn press a cell, or type its number from 1 to 9 (left to right, top to bottom)\n"
             f"`{P}ttt resign`: give up. `{P}ttt board`: show the game again\n"
-            f"`{P}lb ttt`: most wins\n"
+            f"`{P}lb ttt`: most wins (`{P}lb ttt weekly` or `daily`)\n"
             f"`{P}ttt history`, `{P}ttt replay [number]`: your last games, and a GIF replay\n"
             f"`{P}disable ttt`, `{P}enable ttt`: server admins turn it off or on\n"
             "`/tictactoe`: the slash version"
@@ -2708,7 +2710,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             "Your five ships are placed at random. Press **My fleet** to see them privately, and **Reshuffle** until the first shot\n"
             "On your turn type a spot like `B4` (A1 to J10), or press **Fire**. Sink all five of their ships to win\n"
             f"`{P}bs resign`: give up. `{P}bs board`: show the game again\n"
-            f"`{P}lb bs`: most wins\n"
+            f"`{P}lb bs`: most wins (`{P}lb bs weekly` or `daily`)\n"
             f"`{P}bs history`, `{P}bs replay [number]`: your last games, and a GIF replay\n"
             f"`{P}disable bs`, `{P}enable bs`: server admins turn it off or on\n"
             "`/battleship`: the slash version"
@@ -2725,7 +2727,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}market`: the cosmetics market (coming soon)\n"
         f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
         f"`{P}commands [pocho|ms|chess|4row|ttt|bs|more]`: this help\n"
-        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/nuke`, `/commands`, `/whatsnew`"
+        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/top` (daily or weekly boards), `/nuke`, `/commands`, `/whatsnew`"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -3565,7 +3567,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None  # "stats are cool" is just chat
     if rest and command in ("lb", "leaderboard"):
         words = rest.lower().split()
-        ok = words in (["ranked"], ["rank"], ["r"], ["chess"], ["4row"], ["fourrow"], ["ttt"], ["tictactoe"], ["bs"], ["battleship"]) or (
+        ok = words in (["ranked"], ["rank"], ["r"], ["chess"], ["4row"], ["fourrow"], ["ttt"], ["tictactoe"], ["bs"], ["battleship"]) or parse_period_board(rest) is not None or (
             words[0] in ("mines", "ms") and len(words) <= 2 and (len(words) == 1 or words[1] in ("easy", "medium", "hard", "wins"))
         )
         if not ok:
@@ -3662,6 +3664,8 @@ async def handle_prefix(message: discord.Message) -> bool:
             text = stats_text(gid, target)
         elif command == "history":
             text = history_text(gid)
+        elif parse_period_board(rest) is not None:
+            text = period_board_text(*parse_period_board(rest))
         elif rest.lower() in ("ranked", "rank", "r"):
             text = ranked_leaderboard_text()
         elif rest.lower().split()[:1] == ["chess"]:
