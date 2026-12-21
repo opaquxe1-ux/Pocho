@@ -27,6 +27,7 @@ class TicTacToeGame(TwoPlayerGame):
         super().__init__(first, second, channel_id)
         self.cells = [0] * 9
         self.win_cells: tuple = ()
+        self.last_cell = None
 
     def mark_of(self, uid: int) -> int:
         return 1 if uid == self.first else 2
@@ -41,6 +42,7 @@ class TicTacToeGame(TwoPlayerGame):
         if self.cells[cell]:
             raise GameError(f"Cell {cell + 1} is taken.")
         self.cells[cell] = self.mark_of(uid)
+        self.last_cell = cell
         self.moves.append(cell)
         self.last_move_at = time.time()
         line = winning_line(self.cells)
