@@ -28,6 +28,12 @@ async def main():
     m = msg("p noprefix maybe"); await bot.handle_prefix(m); assert "Use" in said(m)
     m = msg("p noprefix"); await bot.handle_prefix(m); assert "is off" in said(m)
     m = msg("p noprefix on"); await bot.handle_prefix(m); assert bot.flags.get("noprefix") and "is ON" in said(m) and "noprefix off" in said(m)
+    # newer commands with arguments
+    for t, want in (("start bot", ("start", "bot")), ("start", ("start", "")), ("puzzle top", ("puzzle", "top")), ("profile <@5>", ("profile", "<@5>")),
+                    ("profile", ("profile", "")), ("puzzle", ("puzzle", ""))):
+        assert bot.match_noprefix(msg(t)) == want, (t, bot.match_noprefix(msg(t)))
+    for t in ("start the game now", "start bot please", "puzzle me this", "profile pics are nice", "profile <@5> <@6>"):
+        assert bot.match_noprefix(msg(t)) is None, t
     assert Flags(fp).get("noprefix") is True                                   # survives a restart
     # now every kind of command works for the owner without a prefix
     m = msg("rules"); assert await bot.handle_prefix(m) is True and "embed" in m.channel.send.call_args.kwargs
