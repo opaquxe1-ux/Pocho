@@ -1,0 +1,114 @@
+# More slash commands: /cosmetics, /winemoji, /nuke, /commands and /whatsnew.
+# This file is run by bot.py (see _include) inside bot.py's own namespace, so it shares every name with it.
+# (The /pocho group is full: Discord allows only 25 subcommands in one group, so these are their own commands.)
+
+
+class SlashChannel:
+    """Looks like a text channel to the typed-command code, but answers the slash command."""
+
+    def __init__(self, interaction: discord.Interaction):
+        self.interaction = interaction
+        self.id = interaction.channel_id
+
+    async def send(self, *args, **kwargs):
+        if kwargs.get("view") is None:
+            kwargs.pop("view", None)
+        if kwargs.get("file") is None:
+            kwargs.pop("file", None)
+        return await self.interaction.followup.send(*args, wait=True, **kwargs)
+
+
+class SlashMessage:
+    """Looks like the message of a typed command, so the typed-command code can answer a slash command too."""
+
+    def __init__(self, interaction: discord.Interaction):
+        self.author = interaction.user
+        self.guild = interaction.guild
+        self.channel = SlashChannel(interaction)
+        self.owner_proxy = False
+
+
+cosmetics_slash = app_commands.Group(name="cosmetics", description="Your cosmetics (chess boards and more)")
+winemoji_slash = app_commands.Group(name="winemoji", description="Your victory emoji and the community emojis")
+
+COSMETIC_CHOICES = [app_commands.Choice(name=info["name"], value=item) for item, info in cos.ITEMS.items()]
+
+
+@cosmetics_slash.command(name="inventory", description="See your cosmetics and what you're wearing")
+async def cosmetics_inventory_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(embed=cos_inventory_embed(interaction.user.id), ephemeral=True)
+
+
+@cosmetics_slash.command(name="equip", description="Wear a cosmetic")
+@app_commands.describe(item="Which one")
+@app_commands.choices(item=COSMETIC_CHOICES)
+async def cosmetics_equip_cmd(interaction: discord.Interaction, item: str):
+    reply = equip_command(interaction.user.id, item)
+    await interaction.response.send_message(embed=cos_reply_embed("equip", reply), ephemeral=True)
+
+
+@cosmetics_slash.command(name="unequip", description="Go back to the normal look")
+@app_commands.describe(game="Which game (leave empty for all)")
+@app_commands.choices(game=[app_commands.Choice(name="Chess", value="chess")])
+async def cosmetics_unequip_cmd(interaction: discord.Interaction, game: Optional[str] = None):
+    reply = unequip_command(interaction.user.id, game or "all")
+    await interaction.response.send_message(embed=cos_reply_embed("unequip", reply), ephemeral=True)
+
+
+@cosmetics_slash.command(name="owned", description="List the cosmetics you own")
+async def cosmetics_owned_cmd(interaction: discord.Interaction):
+    reply = owned_command(interaction.user.id, "")
+    await interaction.response.send_message(embed=cos_reply_embed("owned", reply), ephemeral=True)
+
+
+@winemoji_slash.command(name="set", description="Pick the emoji your boards fill with after a win")
+@app_commands.describe(emoji="An emoji, a community emoji name, or 'random'", game="Only for one game (leave empty for all)")
+@app_commands.choices(game=[app_commands.Choice(name=n, value=v) for n, v in (
+    ("Minesweeper", "ms"), ("Chess", "chess"), ("4 in a Row", "4row"), ("Chess bot reaction", "think"))])
+async def winemoji_set_cmd(interaction: discord.Interaction, emoji: str, game: Optional[str] = None):
+    reply = winemoji_command(interaction.user.id, f"{game} {emoji}" if game else emoji)
+    await interaction.response.send_message(embed=wm_reply_embed(reply), ephemeral=True)
+
+
+@winemoji_slash.command(name="show", description="See your victory emojis")
+async def winemoji_show_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(embed=wm_reply_embed(winemoji_text(interaction.user.id)), ephemeral=True)
+
+
+@winemoji_slash.command(name="list", description="The community victory emojis everyone can use")
+async def winemoji_list_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    await send_info(SlashMessage(interaction), wm_list_text(), "Community victory emojis")
+
+
+@winemoji_slash.command(name="submit", description="Suggest a custom emoji for everyone (the owner approves it)")
+@app_commands.describe(emoji="Paste a custom Discord emoji", name="A short name for it, like fox")
+async def winemoji_submit_cmd(interaction: discord.Interaction, emoji: str, name: Optional[str] = None):
+    await interaction.response.defer(ephemeral=True)
+    await winemoji_async(SlashMessage(interaction), interaction.user.id, f"submit {emoji} {name or ''}".strip())
+
+
+@app_commands.command(name="nuke", description="Send a joke cartoon blast GIF at a country")
+@app_commands.describe(country="Which country")
+async def nuke_slash_cmd(interaction: discord.Interaction, country: str):
+    await interaction.response.defer()
+    await nuke_command(SlashMessage(interaction), interaction.user.id, country)
+
+
+COMMAND_PAGE_CHOICES = [app_commands.Choice(name=label, value=k) for k, label, _n in COMMAND_PAGES]
+
+
+@app_commands.command(name="commands", description="The list of commands, one page per game")
+@app_commands.describe(page="Which page")
+@app_commands.choices(page=COMMAND_PAGE_CHOICES)
+async def commands_slash_cmd(interaction: discord.Interaction, page: Optional[str] = None):
+    await interaction.response.defer()
+    await send_commands(SlashMessage(interaction), interaction.user.id, page or "")
+
+
+@app_commands.command(name="whatsnew", description="What changed in the latest update")
+async def whatsnew_slash_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(embeds=whatsnew_embeds(whatsnew.ENTRIES[:1]))
+
+
+EXTRA_SLASH = [cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
