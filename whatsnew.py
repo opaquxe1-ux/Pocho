@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "2.5",
+        "title": "Community victory emojis",
+        "sections": [
+            ("✨ Winemoji", [
+                "Want a custom Discord emoji as your victory emoji? `P winemoji submit <emoji> name` sends it to the owner, who approves or rejects it.",
+                "Approved ones are for everyone: `P winemoji list` shows them and `P winemoji <name>` picks one.",
+            ]),
+        ],
+    },
+    {
         "version": "2.4",
         "title": "New chess board: Near",
         "sections": [

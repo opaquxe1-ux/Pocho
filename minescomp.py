@@ -61,10 +61,32 @@ def _from_web(emoji: str) -> Optional[Image.Image]:
         return None
 
 
+CUSTOM_EMOJI = re.compile(r"<a?:\w{2,32}:(\d{15,25})>")
+
+
+def _from_custom(token: str) -> Optional[Image.Image]:
+    """A custom Discord emoji's picture (still image) from Discord's CDN."""
+    m = CUSTOM_EMOJI.fullmatch(token)
+    if not m:
+        return None
+    try:
+        url = f"https://cdn.discordapp.com/emojis/{m.group(1)}.png?size=128"
+        with urllib.request.urlopen(url, timeout=6) as resp:  # noqa: S310 (fixed https host, numeric id)
+            return Image.open(io.BytesIO(resp.read(512 * 1024))).convert("RGBA")
+    except Exception:
+        return None
+
+
 def load_emoji(emoji: str) -> Optional[Image.Image]:
     """Blocking (may touch the network once): call it in a thread before drawing. Result is remembered."""
     if emoji not in _cache:
-        _cache[emoji] = _from_font(emoji) or _from_web(emoji)
+        if CUSTOM_EMOJI.fullmatch(emoji):
+            img = _from_custom(emoji)
+            if img is None:
+                return None   # not remembered: the next win tries the download again
+            _cache[emoji] = img
+        else:
+            _cache[emoji] = _from_font(emoji) or _from_web(emoji)
     return _cache[emoji]
 
 
