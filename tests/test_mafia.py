@@ -193,12 +193,35 @@ async def slash():
     await bot.mafia_slash.callback(i, "end", None); check(20 not in bot.mafia_tables, "/mafia end")
     await bot.mafia_slash.callback(i, "stats", SimpleNamespace(id=U[4])); check(str(U[4]) in i.followup.send.call_args.kwargs["embed"].description, "/mafia stats user")
 
+async def test_mode():
+    ch = Channel(30); await bot.handle_prefix(message(ch, U[0], "P mafia test")); check("loser" in words(ch.sent[-1]) and 30 not in bot.mafia_tables, "owner only")
+    own = bot.OWNER_ID
+    for bad_ in ("4", "16", "7 jester", "lots"): await bot.handle_prefix(message(ch, own, f"P mafia test {bad_}")); check("❌" in words(ch.sent[-1]) and 30 not in bot.mafia_tables, f"refused {bad_}")
+    before = len(bot.mafia_stats.data["games"])
+    bot.MAFIA_NIGHT = bot.MAFIA_VOTE = 0.3; bot.MAFIA_TEST_DAY = 0.05; bot.MAFIA_MIN_NIGHT = 0.01; bot.MAFIA_TICK = 0.005
+    real = bot.random.uniform; bot.random.uniform = lambda a, b: 0.01
+    ends = set()
+    for n, role in ((7, "mafia"), (10, "jester"), (13, "vigilante"), (15, "doctor"), (5, "detective"), (9, "villager")):
+        ch = Channel(30 + n); await bot.handle_prefix(message(ch, own, f"P mafia test {n} {role}")); t = bot.mafia_tables[ch.id]
+        check(t.game.roles[own] == role and collections.Counter(t.game.roles.values()) == collections.Counter(m.role_list(n)), f"role {role} {n}")
+        await asyncio.wait_for(t.task, 60)
+        everything = " ".join(words(x) for x in ch.sent) + " ".join(k["embed"].description or "" for th in ch.threads for k in th.sent)
+        check(not any(f"<@{i}>" in everything for i in range(1, 16)) and "🤖 **Bot 1**" in everything, "fake players shown by name")
+        pings = [x.kw["content"] for x in ch.sent if x.kw["content"]]; check(pings == [f"<@{own}>"], pings)
+        check("Test game" in words(ch.sent[-1]) or "Nobody has done" in words(ch.sent[-1]), words(ch.sent[-1])[:80])
+    bot.random.uniform = real
+    check(len(bot.mafia_stats.data["games"]) == before and bot.mafia_stats.get(own)["games"] == 0, "test games never count")
+    # P as: the real name is looked up
+    ch = Channel(60); await bot.handle_prefix(message(ch, own, "P mafia")); msg = message(ch, own, f"P as <@{U[5]}> mafia join")
+    msg.guild.fetch_member = AsyncMock(return_value=SimpleNamespace(display_name="Jack Sparrow")); msg.guild.get_member = lambda i: None
+    await bot.handle_prefix(msg); t = bot.mafia_tables[60]; check(t.name(U[5]) == "Jack Sparrow", "P as uses the real name"); bot.maf_close(t)
+
 async def main():
-    await lobby_tests(); await full_game(); await other_games(); await slash()
+    await lobby_tests(); await full_game(); await other_games(); await slash(); await test_mode()
 asyncio.run(main())
 
 bot.flags.set("noprefix", True)
-for text, ok in (("mafia", True), ("mafia join", True), ("mafia top weekly", True), (f"mafia stats <@{U[0]}>", True), ("lb mafia", True), ("mafia is fun", False), ("mafia start already guys", False)):
+for text, ok in (("mafia", True), ("mafia join", True), ("mafia top weekly", True), (f"mafia stats <@{U[0]}>", True), ("lb mafia", True), ("mafia test 10 jester", True), ("mafia test this please", False), ("mafia is fun", False), ("mafia start already guys", False)):
     r = bot.match_noprefix(message(Channel(1), bot.OWNER_ID, text)); check((r is not None) == ok, f"no-prefix {text!r}")
 bot.flags.set("noprefix", False)
 print("fails=", fails)

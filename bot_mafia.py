@@ -21,6 +21,13 @@ MAFIA_WINS = {
 }
 
 
+MAFIA_TEST_DAY = 20             # seconds of talking in a test game (nobody is there to talk)
+
+
+def maf_is_fake(uid: int) -> bool:
+    return 0 < uid < 1000       # real Discord IDs are huge
+
+
 class MafiaTable:
     """One lobby or game in one channel."""
 
@@ -37,6 +44,12 @@ class MafiaTable:
         self.ends = 0                   # when this phase is over (unix seconds)
         self.dirty = False              # the vote list changed and the message needs an update
         self.closed = False
+        self.test = False               # the owner's practice game with fake players: never counts
+        self.fake_at: dict[int, float] = {}     # when each fake player does something in this phase
+
+    def tag(self, uid: int) -> str:
+        """A player in a public text: a mention, or a plain name for a fake player."""
+        return f"<@{uid}>" if not maf_is_fake(uid) else f"🤖 **{self.name(uid)}**"
 
     def name(self, uid: int) -> str:
         return self.names.get(uid) or client_name(uid) or f"Player {uid % 10000}"
@@ -185,7 +198,7 @@ def maf_secret_embed(t: MafiaTable, uid: int, note: str = "") -> discord.Embed:
     lines = [about]
     if role == "mafia":
         team = [u for u in g.mafia(alive_only=False) if u != uid]
-        lines.append("Your team: " + ", ".join(f"<@{u}>" + ("" if g.is_alive(u) else " (out)") for u in team) if team else "You're the only mafia member.")
+        lines.append("Your team: " + ", ".join(f"{t.tag(u)}" + ("" if g.is_alive(u) else " (out)") for u in team) if team else "You're the only mafia member.")
         if t.thread is not None:
             lines.append(f"Plot together in {t.thread.mention}.")
         if g.phase == "night":
@@ -193,7 +206,7 @@ def maf_secret_embed(t: MafiaTable, uid: int, note: str = "") -> discord.Embed:
             if picks:
                 lines.append("Tonight's picks: " + ", ".join(picks))
     if role == "detective" and g.checks:
-        lines.append("Your checks: " + ", ".join(f"<@{u}> {'is 🔪 **mafia**' if bad else 'is not mafia'}" for u, bad in g.checks))
+        lines.append("Your checks: " + ", ".join(f"{t.tag(u)} {'is 🔪 **mafia**' if bad else 'is not mafia'}" for u, bad in g.checks))
     if role == "vigilante":
         lines.append("🔫 You still have your bullet." if g.bullet else "You've used your bullet.")
     if not g.is_alive(uid):
@@ -249,7 +262,7 @@ class MafiaActView(GuardedView):
         await interaction.response.edit_message(embed=maf_secret_embed(t, self.uid, note), view=maf_act_view(t, self.uid))
         if g.role(self.uid) == "mafia" and t.thread is not None and target != before:
             try:
-                await t.thread.send(embed=maf_embed("", f"🔪 <@{self.uid}> picks **{t.name(target)}** tonight.", discord.Color.dark_red()), allowed_mentions=NO_PINGS)
+                await t.thread.send(embed=maf_embed("", f"🔪 {t.tag(self.uid)} picks **{t.name(target)}** tonight.", discord.Color.dark_red()), allowed_mentions=NO_PINGS)
             except discord.HTTPException:
                 pass
 
@@ -322,7 +335,7 @@ class MafiaVoteView(GuardedView):
 
 
 def maf_alive_text(t: MafiaTable) -> str:
-    return f"**Alive ({len(t.game.alive)}):** " + ", ".join(f"<@{u}>" for u in t.game.alive)
+    return f"**Alive ({len(t.game.alive)}):** " + ", ".join(f"{t.tag(u)}" for u in t.game.alive)
 
 
 def maf_night_embed(t: MafiaTable) -> discord.Embed:
@@ -334,7 +347,7 @@ def maf_night_embed(t: MafiaTable) -> discord.Embed:
 def maf_dawn_text(t: MafiaTable, result: dict) -> str:
     if not result["dead"]:
         return "🕊️ Nobody died last night." + (" The doctor saved someone!" if result["saved"] else "")
-    lines = [f"💀 <@{u}> was found dead. They were {maf_role_text(t.game.role(u))}." for u in result["dead"]]
+    lines = [f"💀 {t.tag(u)} was found dead. They were {maf_role_text(t.game.role(u))}." for u in result["dead"]]
     if result["saved"]:
         lines.append("💉 The doctor saved someone else.")
     return "\n".join(lines)
@@ -348,7 +361,7 @@ def maf_day_embed(t: MafiaTable, news: str) -> discord.Embed:
 def maf_tally_text(t: MafiaTable) -> str:
     rows = []
     for target, voters in t.game.tally().items():
-        who_ = "⏭️ Skip" if target == mfa.SKIP else f"<@{target}>"
+        who_ = "⏭️ Skip" if target == mfa.SKIP else f"{t.tag(target)}"
         rows.append(f"{who_}: **{len(voters)}** ({', '.join(t.name(v) for v in voters)})")
     return "\n".join(rows) or "No votes yet."
 
@@ -363,10 +376,10 @@ def maf_end_embed(t: MafiaTable, side: str) -> discord.Embed:
     title, text, color = MAFIA_WINS[side]
     g = t.game
     won = set(g.winners(side))
-    lines = [text, ""]
+    lines = [text, ""] if not t.test else [text, "🧪 Test game, so it doesn't count in anyone's stats.", ""]
     for uid in g.players:
         state = "🚪 left" if uid in g.left else "alive" if g.is_alive(uid) else "💀"
-        lines.append(f"{'🏆' if uid in won else '▫️'} <@{uid}> {maf_role_text(g.role(uid))} ({state})")
+        lines.append(f"{'🏆' if uid in won else '▫️'} {t.tag(uid)} {maf_role_text(g.role(uid))} ({state})")
     e = maf_embed(title, "\n".join(lines), color)
     e.set_footer(text=f"{PREFIX}mafia plays again · {PREFIX}mafia top for the leaderboard")
     return e
@@ -378,7 +391,7 @@ async def maf_post(t: MafiaTable, embeds: list[discord.Embed], view=None, ping: 
     old, old_view = t.message, t.view
     kwargs: dict = {"embeds": embeds, "allowed_mentions": discord.AllowedMentions(users=True) if ping else NO_PINGS}
     if ping:
-        kwargs["content"] = " ".join(f"<@{u}>" for u in t.game.players)
+        kwargs["content"] = " ".join(f"<@{u}>" for u in t.game.players if not maf_is_fake(u))
     if view is not None:
         kwargs["view"] = view
     t.message = await t.channel.send(**kwargs)
@@ -391,15 +404,43 @@ async def maf_post(t: MafiaTable, embeds: list[discord.Embed], view=None, ping: 
             pass
 
 
+async def maf_fakes_play(t: MafiaTable, passed: float) -> None:
+    """Test games: the fake players act and vote at random, a few seconds into each phase."""
+    g = t.game
+    for u, at in list(t.fake_at.items()):
+        if passed < at or not g.is_alive(u) or g.phase == "day":
+            continue
+        del t.fake_at[u]
+        if g.phase == "night":
+            options = g.targets(u)
+            if not options:
+                continue
+            target = mfa.SKIP if g.role(u) == "vigilante" and random.random() < 0.5 else random.choice(options)
+            g.pick(u, target)
+            if g.role(u) == "mafia" and t.thread is not None:
+                try:
+                    await t.thread.send(embed=maf_embed("", f"🔪 {t.tag(u)} picks **{t.name(target)}** tonight.", discord.Color.dark_red()), allowed_mentions=NO_PINGS)
+                except discord.HTTPException:
+                    pass
+        else:
+            leading = [x for x in g.tally() if x not in (u, mfa.SKIP)][:1]     # half follow the crowd, so votes don't always tie
+            others = [x for x in g.alive if x != u]
+            g.vote(u, leading[0] if leading and random.random() < 0.5 else random.choice(others + [mfa.SKIP]))
+            t.dirty = True
+
+
 async def maf_wait(t: MafiaTable, seconds: float, done=None, at_least: float = 0) -> bool:
     """Wait for the phase to run out, for done() to be true, or for the game to be decided. True when it's decided."""
     start = time.monotonic()
+    t.fake_at = {u: random.uniform(2, 9) for u in t.game.alive if maf_is_fake(u)}
     while True:
         if t.game.winner():
             return True
         passed = time.monotonic() - start
         if passed >= seconds or (done is not None and passed >= at_least and done()):
             return False
+        if t.test:
+            await maf_fakes_play(t, passed)
         if t.dirty:
             t.dirty = False
             await maf_edit(t, embed=maf_vote_embed(t))
@@ -414,8 +455,8 @@ async def maf_open_thread(t: MafiaTable) -> str:
     try:
         t.thread = await t.channel.create_thread(name="🔪 mafia chat", type=discord.ChannelType.private_thread, invitable=False,
                                                  auto_archive_duration=60, reason="Mafia game")
-        await t.thread.send(content=" ".join(f"<@{u}>" for u in team), allowed_mentions=discord.AllowedMentions(users=True),
-                            embed=maf_embed("🔪 Mafia chat", "You're the mafia: " + ", ".join(f"<@{u}>" for u in team) + ".\n"
+        await t.thread.send(content=" ".join(f"<@{u}>" for u in team if not maf_is_fake(u)) or None, allowed_mentions=discord.AllowedMentions(users=True),
+                            embed=maf_embed("🔪 Mafia chat", "You're the mafia: " + ", ".join(f"{t.tag(u)}" for u in team) + ".\n"
                                             "Plan here. Only your team can read this (and server moderators who can manage threads). "
                                             "Pick your target with the button in the main channel. If you don't agree, the most picks wins, and a tie is random.",
                                             discord.Color.dark_red()))
@@ -454,9 +495,10 @@ async def maf_run(t: MafiaTable) -> None:
                 report = [maf_embed(f"☀️ Day {g.round}", news, discord.Color.gold())]
                 await maf_post(t, report)
                 break
-            t.ends = int(time.time() + MAFIA_DAY)
+            day = min(MAFIA_DAY, MAFIA_TEST_DAY) if t.test else MAFIA_DAY
+            t.ends = int(time.time() + day)
             await maf_post(t, [maf_day_embed(t, news)], MafiaRoleView(t, night=False))
-            if await maf_wait(t, MAFIA_DAY):
+            if await maf_wait(t, day):
                 break
             g.start_vote()
             t.ends = int(time.time() + MAFIA_VOTE)
@@ -465,7 +507,7 @@ async def maf_run(t: MafiaTable) -> None:
                 break
             tally = maf_tally_text(t)
             out = g.end_vote()
-            verdict = f"⚖️ <@{out}> was voted out. They were {maf_role_text(g.role(out))}." if out else "🤷 Nobody was voted out."
+            verdict = f"⚖️ {t.tag(out)} was voted out. They were {maf_role_text(g.role(out))}." if out else "🤷 Nobody was voted out."
             report = [maf_embed("🗳️ The votes are in", f"{tally}\n\n{verdict}", discord.Color.orange())]
             if g.winner():
                 await maf_post(t, report)
@@ -477,6 +519,8 @@ async def maf_run(t: MafiaTable) -> None:
         side = g.winner()
         maf_close(t)
         await maf_post(t, [maf_end_embed(t, side)])
+        if t.test:
+            return
         try:
             mafia_stats.record(g, side)
             period_stats.record_team("mafia", g.players, g.winners(side))
@@ -533,7 +577,7 @@ async def maf_walk_out(t: MafiaTable, uid: int) -> Optional[str]:
         return "❌ You're not playing (or you're already out)."
     t.dirty = t.game.phase == "vote"
     try:
-        await t.channel.send(embed=maf_embed("🚪 Someone left", f"<@{uid}> walked out. They were {maf_role_text(t.game.role(uid))}.", discord.Color.greyple()),
+        await t.channel.send(embed=maf_embed("🚪 Someone left", f"{t.tag(uid)} walked out. They were {maf_role_text(t.game.role(uid))}.", discord.Color.greyple()),
                              allowed_mentions=NO_PINGS)
     except discord.HTTPException:
         pass
@@ -591,7 +635,7 @@ def maf_history_text(uid: int) -> str:
 
 
 # ---- commands
-MAFIA_WORDS = {"join", "leave", "start", "end", "rules", "top", "lb", "leaderboard", "stats", "history"}
+MAFIA_WORDS = {"join", "leave", "start", "end", "rules", "top", "lb", "leaderboard", "stats", "history", "test"}
 
 
 async def maf_command(channel, guild_id: int, uid: int, name: str, rest: str, is_mod: bool = False) -> Optional[discord.Embed]:
@@ -612,6 +656,8 @@ async def maf_command(channel, guild_id: int, uid: int, name: str, rest: str, is
             period = period_word(words[1]) if len(words) > 1 else None
             text = period_board_text("mafia", period) if period else maf_board_text()
         return info_embeds(text)[0]
+    if word == "test":
+        return await maf_test(channel, guild_id, uid, name, words[1:])
     if word == "":
         if t is not None:
             return maf_embed("🔪 Mafia", "A game is already running here." if t.game else f"There's already a lobby here. Press **Join** on it or type `{PREFIX}mafia join`.")
@@ -658,9 +704,68 @@ async def maf_command(channel, guild_id: int, uid: int, name: str, rest: str, is
     return maf_embed("🔪 Mafia", error, bad)
 
 
+def maf_test_args(words: list[str]) -> Optional[tuple[int, Optional[str]]]:
+    """`test [players] [your role]` in any order -> (players, role), or None when it isn't that."""
+    n, role = None, None
+    for w in words:
+        if w.isdigit() and n is None:
+            n = int(w)
+        elif w.lower() in mfa.ROLES and role is None:
+            role = w.lower()
+        else:
+            return None
+    if n is None:
+        n = {"jester": 10, "vigilante": 13}.get(role, 7)
+    return n, role
+
+
+async def maf_test(channel, guild_id: int, uid: int, name: str, words: list[str]) -> Optional[discord.Embed]:
+    """The bot owner alone against fake players. Starts right away."""
+    bad = discord.Color.red()
+    if uid != OWNER_ID:
+        return maf_embed("🔪 Mafia", "hahahahaha loser", bad)
+    parsed = maf_test_args(words)
+    if parsed is None:
+        return maf_embed("🔪 Mafia", f"❌ Use `{PREFIX}mafia test [players] [role]`, like `{PREFIX}mafia test 10 jester`.", bad)
+    n, role = parsed
+    error = channel_block(channel.id, "mafia")
+    other = maf_in_use(uid)
+    if error is None and other is not None:
+        error = f"❌ You're already in a Mafia game in <#{other.channel_id}>. Leave it first."
+    if error is None and not mfa.MIN_PLAYERS <= n <= mfa.MAX_PLAYERS:
+        error = f"❌ Pick {mfa.MIN_PLAYERS} to {mfa.MAX_PLAYERS} players."
+    if error is None and role is not None and role not in mfa.role_list(n):
+        error = f"❌ There's no {mfa.ROLES[role][0].lower()} with {n} players."
+    if error:
+        return maf_embed("🔪 Mafia", error, bad)
+    t = MafiaTable(channel, guild_id, uid, name)
+    t.test = True
+    for i in range(1, n):
+        t.players.append(i)
+        t.names[i] = f"Bot {i}"
+    mafia_tables[channel.id] = t
+    game = mfa.MafiaGame(t.players)
+    if role is not None:      # swap roles with whoever got it
+        holder = next(u for u in t.players if game.roles[u] == role)
+        game.roles[holder], game.roles[uid] = game.roles[uid], role
+    t.game = game
+    t.task = asyncio.create_task(maf_run(t))
+    return maf_embed("🧪 Mafia test game", f"You and {n - 1} fake players. They act and vote at random, days are {MAFIA_TEST_DAY} seconds, "
+                     f"and nothing counts in stats. `{PREFIX}mafia end` stops it.")
+
+
+async def maf_member_name(guild, uid: int) -> str:
+    """Someone's name when the message doesn't carry it (`P as @user mafia join`)."""
+    try:
+        return (await guild.fetch_member(uid)).display_name
+    except (discord.HTTPException, AttributeError):
+        return await profile_name(guild, uid)
+
+
 async def mafia_prefix(message, uid: int, rest: str) -> None:
     name = getattr(message.author, "display_name", None)
-    name = name if isinstance(name, str) else client_name(uid)
+    if not isinstance(name, str):
+        name = await maf_member_name(message.guild, uid)
     is_mod = getattr(message, "owner_proxy", False) is True
     if not is_mod and rest.strip().lower() == "end":
         is_mod = getattr(message.channel.permissions_for(message.author), "manage_messages", False) is True
