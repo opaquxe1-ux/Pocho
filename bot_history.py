@@ -47,8 +47,8 @@ def record_pocho_win(players, winner) -> None:
 # ---- daily and weekly leaderboards
 PERIOD_WORDS = {"daily": "daily", "day": "daily", "today": "daily", "weekly": "weekly", "week": "weekly"}
 BOARD_WORDS = {"chess": "chess", "4row": "4row", "fourrow": "4row", "ttt": "ttt", "tictactoe": "ttt", "bs": "bs", "battleship": "bs",
-               "pocho": "pocho", "all": "all", "overall": "all"}
-BOARD_LABELS = {"chess": "Chess", "4row": "4 in a Row", "ttt": "Tic-Tac-Toe", "bs": "Battleship", "pocho": "Pocho", "all": "overall"}
+               "pocho": "pocho", "mafia": "mafia", "all": "all", "overall": "all"}
+BOARD_LABELS = {"chess": "Chess", "4row": "4 in a Row", "ttt": "Tic-Tac-Toe", "bs": "Battleship", "pocho": "Pocho", "mafia": "Mafia", "all": "overall"}
 
 
 def period_word(text: str) -> Optional[str]:

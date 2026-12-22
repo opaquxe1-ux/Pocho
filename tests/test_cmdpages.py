@@ -43,10 +43,10 @@ async def main():
         i.response.edit_message = AsyncMock(); i.response.send_message = AsyncMock(); return i
     i = inter(1, "chess"); await v.pick(i)
     ee = i.response.edit_message.call_args.kwargs["embed"]; check(ee.title == "Chess" and not i.response.send_message.await_count, "requester edits")
-    check([o.default for o in v.children[0].options] == [False, False, True, False, False, False, False], "menu marks current page")
+    check([o.default for o in v.children[0].options] == [False, False, True, False, False, False, False, False], "menu marks current page")
     i = inter(2, "ms"); await v.pick(i)
     check(i.response.send_message.call_args.kwargs.get("ephemeral") is True and not i.response.edit_message.await_count, "others get private copy")
-    check(len(v.children[0].options) == 7, "seven pages")
+    check(len(v.children[0].options) == 8, "eight pages")
     # timeout removes the menu
     v.message = MagicMock(); v.message.edit = AsyncMock(); await v.on_timeout(); check(v.message.edit.await_count == 1, "timeout cleanup")
     # owner no-prefix mode: page words work, chat doesn't

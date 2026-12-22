@@ -9,7 +9,7 @@ import tempfile
 import time
 from typing import Optional
 
-KINDS = ("chess", "4row", "ttt", "bs", "pocho")
+KINDS = ("chess", "4row", "ttt", "bs", "pocho", "mafia")
 KEEP_DAYS = 14
 KEEP_WEEKS = 8
 DAY = 86400
@@ -87,6 +87,15 @@ class PeriodStats:
         now = time.time() if now is None else now
         for uid in players:
             self._bump(kind, int(uid), 0 if int(uid) == int(winner) else 1, now)
+        self._prune()
+        self._save()
+
+    def record_team(self, kind: str, players, winners, now: Optional[float] = None) -> None:
+        """A game where several people can win together (Mafia)."""
+        now = time.time() if now is None else now
+        won = {int(u) for u in winners}
+        for uid in players:
+            self._bump(kind, int(uid), 0 if int(uid) in won else 1, now)
         self._prune()
         self._save()
 

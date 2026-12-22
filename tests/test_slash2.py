@@ -19,7 +19,7 @@ def emb(call): return call.kwargs["embed"]
 async def main():
     c = bot.make_client(False)
     names = sorted(x.name for x in c.tree.get_commands())
-    check(names == ["battleship", "commands", "cosmetics", "nuke", "pocho", "profile", "puzzle", "tictactoe", "top", "whatsnew", "winemoji"], names)
+    check(names == ["battleship", "commands", "cosmetics", "mafia", "nuke", "pocho", "profile", "puzzle", "tictactoe", "top", "whatsnew", "winemoji"], names)
     check(len(bot.pocho.commands) <= 25, "pocho group within Discord's limit")
     # cosmetics
     i = inter(); await bot.cosmetics_inventory_cmd.callback(i); check("inventory" in emb(i.response.send_message.call_args).title.lower() and i.response.send_message.call_args.kwargs["ephemeral"], "inv")
