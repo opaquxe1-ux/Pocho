@@ -364,3 +364,142 @@ async def server_roles_prefix(message) -> None:
             await message.channel.send(embed=e, allowed_mentions=NO_PINGS)
         except discord.HTTPException:
             return
+
+
+# ---------------------------------------------------------------------------------------------
+# Tags from roles: a member who holds a mapped role in the support server gets that tag on the bot's replies.
+import roletags as rtg
+
+ROLETAGS_PATH = os.environ.get("ROLETAGS_FILE", "role_tags.json")
+role_tags = rtg.RoleTags(ROLETAGS_PATH)
+member_roles: dict[int, tuple[float, frozenset]] = {}      # user id -> (when checked, their role ids in the support server)
+ROLE_CACHE_SECONDS = 300
+ctx_guild: contextvars.ContextVar = contextvars.ContextVar("ctx_guild", default=0)
+ROLE_ID = re.compile(r"<@&(\d+)>|(\d{15,25})")
+
+
+async def note_member_roles(user, guild_id) -> None:
+    """Remember which server this task is in, and what support-server roles the person holds right now.
+    In the support server the message already carries their roles; elsewhere it looks them up (at most every 5 minutes)."""
+    ctx_guild.set(guild_id or 0)
+    if not role_tags.tags or not SUPPORT_GUILD_ID:
+        return
+    uid = getattr(user, "id", 0)
+    now = time.time()
+    if guild_id == SUPPORT_GUILD_ID and hasattr(user, "roles"):
+        member_roles[uid] = (now, frozenset(r.id for r in user.roles))
+        return
+    hit = member_roles.get(uid)
+    if hit and now - hit[0] < ROLE_CACHE_SECONDS:
+        return
+    guild = crole_guild()
+    if guild is None:
+        return
+    try:
+        member = await guild.fetch_member(uid)
+        member_roles[uid] = (now, frozenset(r.id for r in member.roles))
+    except discord.NotFound:
+        member_roles[uid] = (now, frozenset())
+    except discord.HTTPException:
+        pass
+
+
+def available_role_tags(uid: int) -> list[str]:
+    """Keys of the tags this person holds the roles for (and that may show here), highest role first."""
+    hit = member_roles.get(uid)
+    if not hit:
+        return []
+    here = ctx_guild.get()
+    guild = crole_guild()
+    out = []
+    for key, tag in role_tags.tags.items():
+        if tag["role"] in hit[1] and (not tag["support"] or here == SUPPORT_GUILD_ID):
+            role = guild.get_role(tag["role"]) if guild else None
+            out.append((role.position if role else 0, key))
+    return [k for _p, k in sorted(out, reverse=True)]
+
+
+def shown_role_tag(uid: int) -> Optional[str]:
+    """The tag key to show, or None. A person's choice wins when they still qualify; otherwise the highest role's tag."""
+    choice = role_tags.choice(uid)
+    if choice == "none":
+        return None
+    keys = available_role_tags(uid)
+    if choice in keys:
+        return choice
+    return keys[0] if keys else None
+
+
+def tag_suppressed(uid: int) -> bool:
+    return role_tags.choice(uid) == "none"
+
+
+def tag_embed(text: str, kind: str = "info") -> discord.Embed:
+    return crole_embed(text, kind, "🏷️ Tags")
+
+
+async def tag_prefix(message, uid: int, rest: str) -> None:
+    """Everyone except the owner: `P tag` lists your tags, `P tag manager` picks one, `P tag none` hides, `P tag auto` resets."""
+    word = rest.strip().lower()
+    keys = available_role_tags(uid)
+    if word:
+        if word in ("none", "off", "hide"):
+            role_tags.choose(uid, "none")
+        elif word in ("auto", "default", "reset"):
+            role_tags.choose(uid, None)
+        elif word in keys:
+            role_tags.choose(uid, word)
+        else:
+            names = ", ".join(f"`{k}`" for k in keys) or "none"
+            return await message.channel.send(embed=tag_embed(
+                f"❌ You can't use `{word}`. Your tags: {names}. Others: `none` (hide), `auto` (highest role).", "bad"), allowed_mentions=NO_PINGS)
+    shown = shown_role_tag(uid)
+    if shown:
+        t = role_tags.tags[shown]
+        now = f"{emo(rtg.slot_for(shown), '🏷️')} **[{t['label']}]**"
+    else:
+        now = "no tag"
+    lines = [f"Showing: {now}"]
+    if keys:
+        lines.append("Your tags: " + ", ".join(f"{emo(rtg.slot_for(k), '🏷️')} `{k}`" for k in keys))
+        lines.append(f"Switch with `{PREFIX}tag <name>`, hide with `{PREFIX}tag none`, go back to the highest role's tag with `{PREFIX}tag auto`.")
+    else:
+        lines.append("You don't hold a role that gives a tag.")
+    await message.channel.send(embed=tag_embed("\n".join(lines)), allowed_mentions=NO_PINGS)
+
+
+async def tagrole_command(message, tokens: list[str]) -> None:
+    """Owner: `P tagrole add @role key [support] Label words`, `remove key`, `list`."""
+    sub = tokens[0].lower() if tokens else "list"
+    guild = crole_guild()
+    if sub == "add":
+        m = ROLE_ID.fullmatch(tokens[1]) if len(tokens) > 1 else None
+        if not m or len(tokens) < 3:
+            return await message.channel.send(embed=tag_embed(
+                f"Use `{PREFIX}tagrole add @role key Label` (put `support` before the label to show it only in the support server).", "bad"))
+        role_id = int(m.group(1) or m.group(2))
+        if guild is None or guild.get_role(role_id) is None:
+            return await message.channel.send(embed=tag_embed("❌ I can't find that role in the support server (is `SUPPORT_GUILD_ID` set?).", "bad"))
+        words = tokens[3:]
+        support = bool(words) and words[0].lower() == "support"
+        label = " ".join(words[1:] if support else words)
+        try:
+            role_tags.add(tokens[2], role_id, label, support)
+        except rtg.TagError as err:
+            return await message.channel.send(embed=tag_embed(f"❌ {err}", "bad"))
+        key = tokens[2].lower()
+        t = role_tags.tags[key]
+        return await message.channel.send(embed=tag_embed(
+            f"✅ <@&{role_id}> now gives the tag **[{t['label']}]** (`{key}`)" + (", support server only" if support else ", everywhere") + ".\n"
+            f"Custom emoji: add one named `{rtg.slot_for(key)}` with `{PREFIX}addemoji`.", "ok"), allowed_mentions=NO_PINGS)
+    if sub == "remove":
+        if len(tokens) < 2 or not role_tags.remove(tokens[1]):
+            return await message.channel.send(embed=tag_embed("❌ No tag with that key. `" + PREFIX + "tagrole list` shows them.", "bad"))
+        return await message.channel.send(embed=tag_embed(f"🗑️ Removed the `{tokens[1].lower()}` tag.", "ok"))
+    if sub == "list":
+        if not role_tags.tags:
+            return await message.channel.send(embed=tag_embed(f"No role tags yet. `{PREFIX}tagrole add @role key Label` makes one.", "info"))
+        lines = [f"{emo(rtg.slot_for(k), '🏷️')} `{k}` · <@&{t['role']}> · **[{t['label']}]** · " + ("support server only" if t["support"] else "everywhere")
+                 for k, t in role_tags.tags.items()]
+        return await message.channel.send(embed=tag_embed("\n".join(lines)), allowed_mentions=NO_PINGS)
+    await message.channel.send(embed=tag_embed(f"Use `{PREFIX}tagrole add|remove|list`.", "bad"))

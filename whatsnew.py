@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "3.6",
+        "title": "Tags from your roles",
+        "sections": [
+            ("🏷️ Role tags", [
+                "If you hold a staff role in the support server, the bot shows your tag on its replies, and it goes away when you lose the role.",
+                "Holding more than one? `P tag` lists yours, `P tag <name>` picks which one shows, `P tag none` hides it and `P tag auto` goes back to your highest role's.",
+            ]),
+        ],
+    },
+    {
         "version": "3.5",
         "title": "Custom roles in the support server",
         "sections": [

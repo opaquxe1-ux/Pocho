@@ -25,6 +25,7 @@ Environment variables:
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   GAMELOG_FILE   (optional) finished games kept for history and replays (default game_log.json)
   SUPPORT_GUILD_ID (optional) The support server's ID. Custom roles (`P role`) only work there; empty turns them off
+  ROLETAGS_FILE (optional) Role-based tags and who chose which (default role_tags.json)
   CUSTOMROLES_FILE (optional) Who owns, co-owns and wears the custom roles (default custom_roles.json)
   PERIODSTATS_FILE (optional) daily and weekly win counts for the boards (default period_stats.json)
   PUZZLE_FILE    (optional) who solved the daily puzzles, and streaks (default puzzle_stats.json)
@@ -61,6 +62,7 @@ import chessgame as cg
 import chess_render as cr
 import chess_skins as skins
 import cosmetics as cos
+import roletags as rtg
 import chess_ai as ca
 import fourrow as fr
 import winemojis as wl
@@ -137,7 +139,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"),
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"),
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -330,6 +332,12 @@ def badge(uid: int) -> str:
         if flags.get("tag_owner"):
             return f"{emo('pocho_owner', '👑')} **[OWNER]**"
         return f"{emo('pocho_developer', '💻')} **[DEVELOPER]**"
+    if tag_suppressed(uid):
+        return ""
+    shown = shown_role_tag(uid)
+    if shown:
+        tag = role_tags.tags[shown]
+        return f"{emo(rtg.slot_for(shown), '🏷️')} **[{tag['label']}]**"
     if roles.has("tester", uid):
         return f"{emo('pocho_tester', '🧪')} **[TESTER]**"
     return ""
@@ -361,6 +369,7 @@ class GuardedView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         use_prefix_of(interaction.guild_id)
+        await note_member_roles(interaction.user, interaction.guild_id)
         msg = block_message(interaction.user.id)
         if msg:
             await interaction.response.send_message(msg, ephemeral=True)
@@ -373,6 +382,7 @@ class PochoTree(app_commands.CommandTree):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         use_prefix_of(interaction.guild_id)
+        await note_member_roles(interaction.user, interaction.guild_id)
         msg = block_message(interaction.user.id)
         if msg:
             await interaction.response.send_message(msg, ephemeral=True)
@@ -2475,13 +2485,13 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles", "tag",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup", "coown", "uncoown",
     "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update",
-    "server", "servers", "tag",
+    "server", "servers", "tagrole",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -2580,7 +2590,14 @@ def info_embeds(text: str, title: Optional[str] = None, footer: Optional[str] = 
 def footer_for(user) -> str:
     """'Requested by [DEVELOPER] Name' (plain text, no emoji for the owner: footers can't show custom emojis)."""
     uid = getattr(user, "id", 0)
-    tag = ("[OWNER] " if flags.get("tag_owner") else "[DEVELOPER] ") if uid == OWNER_ID else ("🧪 [TESTER] " if roles.has("tester", uid) else "")
+    if uid == OWNER_ID:
+        tag = "[OWNER] " if flags.get("tag_owner") else "[DEVELOPER] "
+    elif tag_suppressed(uid):
+        tag = ""
+    elif shown_role_tag(uid):
+        tag = f"[{role_tags.tags[shown_role_tag(uid)]['label']}] "
+    else:
+        tag = "🧪 [TESTER] " if roles.has("tester", uid) else ""
     name = getattr(user, "display_name", None)
     name = name if isinstance(name, str) else ""
     return f"Requested by {tag}{name}".strip()
@@ -2762,6 +2779,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         "\n**ℹ️ Info**\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}market`: the cosmetics market (coming soon)\n"
+        f"`{P}tag`: see the tags your support server roles give you, `{P}tag <name>` to show one, `{P}tag none` to hide, `{P}tag auto` for your highest role's\n"
         f"`{P}commands [pocho|ms|chess|4row|ttt|bs|more]`: this help\n"
         "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/top` (daily or weekly boards), `/profile`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
     )
@@ -2851,6 +2869,7 @@ OWNER_HELP = (
     f"`{PREFIX}addwin @user 3`, `{PREFIX}addloss @user 2`: add wins or losses (negative numbers remove them)\n"
     f"`{PREFIX}resetstats @user`: wipe their stats in this server\n"
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
+    f"`{PREFIX}tagrole add @role key [support] Label`: give a role a tag (add `support` to show it only in the support server). `{PREFIX}tagrole remove key`, `{PREFIX}tagrole list`. Emoji slot: `pocho_tag_<key>`\n"
     f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`, `pocho_tester`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
@@ -3406,6 +3425,9 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             return await say(f"🧹 Cleared {errorlog.clear()} logged errors.")
         return await send_info(message, debug_text())
 
+    if command == "tagrole":
+        return await tagrole_command(message, tokens)
+
     if command == "tag":
         word = rest.strip().lower()
         if word in ("dev", "developer"):
@@ -3572,7 +3594,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
-    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "tagrole", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
     "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles",
 }
 
@@ -3650,7 +3672,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "role models are great" is just chat
     if command == "roles" and rest and not USER_TOKEN.fullmatch(rest.split()[0]):
         return None   # "roles are fun" is just chat
-    if command == "tag" and rest.lower() not in ("owner", "developer", "dev"):
+    if command == "tag" and rest.lower() not in ("owner", "developer", "dev", "none", "auto") and rest.lower() not in role_tags.tags:
         return None   # "tag me" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
@@ -3687,6 +3709,7 @@ async def handle_prefix(message: discord.Message) -> bool:
     """Run a prefix command if the message is one. Returns True if it was handled."""
     gid = getattr(message.guild, "id", None)
     use_prefix_of(gid)
+    await note_member_roles(message.author, gid)
     parsed = match_command(message, gid) or match_noprefix(message)
     if parsed is None:
         return False
@@ -3718,7 +3741,9 @@ async def handle_prefix(message: discord.Message) -> bool:
         await reply_temp(message, blocked)
     elif command in ("disable", "enable", "disabled"):
         await handle_game_switch(message, command, rest)
-    elif command in OWNER_COMMANDS or command in EMOJI_COMMANDS:
+    elif command == "tag" and uid != OWNER_ID:
+        await tag_prefix(message, uid, rest)
+    elif command in OWNER_COMMANDS or command in EMOJI_COMMANDS or command == "tag":
         await handle_owner(message, command, rest)
     elif command == "commands":
         await send_commands(message, uid, rest)
