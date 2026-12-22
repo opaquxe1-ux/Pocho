@@ -2752,6 +2752,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}role purge x`: take the role off everyone. `{P}role delete x`: delete the role (both ask first, owner only)\n"
         f"`{P}role create @owner x Role Name #ff8800`: make a role (bot owner only)\n"
         f"`{P}roles`: the roles you own or co-own. `{P}roles @user`: someone else's (bot owner only)\n"
+        f"`{P}server roles`: every role in the server with its position, `(H)` if hoisted\n"
         "\n**⚙️ Server settings**\n"
         f"`{P}ms settings`: chording and chord flagging. `{P}chess timed settings`: your timed chess settings\n"
         f"`{P}disable pocho|chess|minesweeper|4row|ttt|bs [#channel ...]`, `{P}enable ...`: server admins turn a game off or on. `{P}disabled` lists what's off\n"
@@ -3633,7 +3634,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "roles are fun" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
-    if command == "server" and rest and not re.fullmatch(r"\d{15,25}", rest):
+    if command == "server" and rest and rest.lower() != "roles" and not re.fullmatch(r"\d{15,25}", rest):
         return None   # "server is down" is just chat
     if command == "timed" and not (rest and rest.lower().split()[0] == "chess" and len(rest.split()) <= 3):
         return None
@@ -3673,6 +3674,13 @@ async def handle_prefix(message: discord.Message) -> bool:
     uid = message.author.id
     if command in EMOJI_COMMANDS and uid != OWNER_ID and not roles.has("emojis", uid):
         await reply_temp(message, "❌ You don't have permission to add emojis.")
+        return True
+    if command == "server" and rest.strip().lower() == "roles":
+        blocked = None if (getattr(message, "owner_proxy", False) is True) else block_message(uid)
+        if blocked:
+            await reply_temp(message, blocked)
+        else:
+            await server_roles_prefix(message)
         return True
     if command in OWNER_COMMANDS:
         if uid != OWNER_ID:

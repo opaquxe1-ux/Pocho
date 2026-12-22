@@ -337,3 +337,30 @@ async def roles_prefix(message, uid: int, rest: str) -> None:
     if who != uid:
         text = f"<@{who}>\n" + text
     await crole_send(message, text, "info", title)
+
+
+async def server_roles_prefix(message) -> None:
+    """`P server roles`: every role in the support server, highest first, with its position. (H) marks hoisted roles."""
+    guild = crole_guild()
+    if getattr(message.guild, "id", None) != SUPPORT_GUILD_ID or guild is None:
+        return await crole_send(message, "This only works in the support server.", "bad", "📋 Server roles")
+    rows = [r for r in sorted(guild.roles, key=lambda r: r.position, reverse=True) if not r.is_default()]
+    if not rows:
+        return await crole_send(message, "There are no roles in this server.", "info", "📋 Server roles")
+    lines = [f"`{r.position:>3}` {r.mention}" + (" **(H)**" if r.hoist else "") for r in rows]
+    pages, cur = [], ""
+    for line in lines:
+        if len(cur) + len(line) + 1 > 3800:
+            pages.append(cur)
+            cur = ""
+        cur += line + "\n"
+    pages.append(cur)
+    for i, page in enumerate(pages):
+        e = discord.Embed(title=f"📋 Server roles ({len(rows)})" + (f" · page {i + 1}/{len(pages)}" if len(pages) > 1 else ""),
+                          description=page, color=discord.Color.blurple())
+        if i == len(pages) - 1:
+            e.set_footer(text="Highest first. The number is the role's position (a bigger number sits higher). (H) = shown separately in the member list.")
+        try:
+            await message.channel.send(embed=e, allowed_mentions=NO_PINGS)
+        except discord.HTTPException:
+            return
