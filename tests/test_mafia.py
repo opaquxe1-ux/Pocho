@@ -135,7 +135,7 @@ async def full_game():
     t = await open_game(ch, 7, ["mafia", "mafia", "doctor", "detective", "villager", "villager", "villager"]); g = t.game
     await until(lambda: isinstance(t.view, bot.MafiaRoleView), "night 1")
     night = t.message; check("Night 1" in words(night) and night.kw["content"].count("<@") == 7 and not any(r in words(night) for r in (f"<@{U[0]}> 🔪",)), "night post pings all")
-    check(ch.threads[0].added == U[:2], "mafia added to the thread")
+    check(ch.threads[0].added == U[:2] and "private chat: <#777>" in words(night), "mafia added to the thread, link shown")
     check(len(ch.threads) == 1 and f"<@{U[0]}>" in ch.threads[0].sent[0]["content"] and U[2] not in [int(x) for x in ch.threads[0].sent[0]["content"].replace("<@", "").replace(">", "").split()], "thread has only the mafia")
     rv = t.view; label = "My role & night action"
     i = await press(rv, label, U[4]); k = i.shown(); check(k["ephemeral"] and "Villager" in k["embed"].title and "view" not in k, "villager sees no buttons")
@@ -158,7 +158,7 @@ async def full_game():
     # the second mafia member walks out -> town wins at once
     await bot.handle_prefix(message(ch, U[1], "P mafia leave")); await t.task
     end = words(ch.sent[-1]); check("The town wins" in end and end.count("🏆") == 5 and "🚪 left" in end, "end screen: all of town wins")
-    check(10 not in bot.mafia_tables and ch.threads[0].archived is True, "cleaned up, thread archived")
+    check(10 not in bot.mafia_tables and "game is over" in ch.threads[0].sent[-1]["embed"].description, "cleaned up, thread told")
     s = bot.mafia_stats
     check(s.get(U[4])["wins"] == 1 and s.get(U[0])["mafia"] == [1, 0] and s.get(U[0])["wins"] == 0, "stats, dead townie wins too")
     check(bot.period_stats.board("mafia", "daily", limit=0)[0][1] == 1 and "1 win" in bot.maf_board_text(), "boards")

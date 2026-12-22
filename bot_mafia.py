@@ -448,7 +448,7 @@ async def maf_wait(t: MafiaTable, seconds: float, done=None, at_least: float = 0
 
 
 async def maf_open_thread(t: MafiaTable) -> str:
-    """A private thread for the mafia (only when there are at least two). Returns a note when it can't be made."""
+    """A private thread for the mafia (only when there are at least two). Returns a line about it for the first message."""
     team = t.game.mafia()
     if len(team) < 2:
         return "There's only one mafia member with this many players, so there's no mafia chat. It starts at 7 players."
@@ -463,7 +463,7 @@ async def maf_open_thread(t: MafiaTable) -> str:
                                             "Plan here. Only your team can read this (and server moderators who can manage threads). "
                                             "Pick your target with the button in the main channel. If you don't agree, the most picks wins, and a tie is random.",
                                             discord.Color.dark_red()))
-        return ""
+        return f"🔪 The mafia have a private chat: {t.thread.mention}. Only they can open it."
     except (discord.HTTPException, AttributeError, TypeError) as err:
         note_error("mafia chat", err, f"channel {t.channel_id}")
         t.thread = None
@@ -475,8 +475,7 @@ async def maf_close_thread(t: MafiaTable) -> None:
     if t.thread is None:
         return
     try:
-        await t.thread.send(embed=maf_embed("", "The game is over. This chat is closed.", discord.Color.greyple()))
-        await t.thread.edit(archived=True)
+        await t.thread.send(embed=maf_embed("", "The game is over. This chat goes away by itself after an hour without messages.", discord.Color.greyple()))
     except discord.HTTPException:
         pass
 
