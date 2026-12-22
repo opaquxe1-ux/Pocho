@@ -144,5 +144,18 @@ for line in ("role models are great", "roles are fun"):
     m = msg(OWNER, line); check(bot.match_noprefix(m) is None, f"chat ignored: {line}")
 m = msg(OWNER, f"role <@{A}> x"); check(bot.match_noprefix(m) == ("role", f"<@{A}> x"), "noprefix role works")
 
+# ---- P server roles
+class R2(Role):
+    def __init__(self, i, name, pos, hoist=False): super().__init__(i, name); self.position = pos; self.hoist = hoist
+    def is_default(self): return self.position == 0
+g.roles = [R2(1, "@everyone", 0), R2(10, "Mod", 5, True), R2(11, "Fun", 2), R2(12, "Pocho", 7)]
+h, r = run(D, "P server roles"); tx = text(r)
+check(h and tx.index("<@&12>") < tx.index("<@&10>") < tx.index("<@&11>"), "server roles sorted high to low")
+check("<@&10> **(H)**" in tx and "<@&11> **(H)**" not in tx and "<@&1>" not in tx, "H only on hoisted, no @everyone")
+check("`  7`" in tx, "positions shown")
+h, r = run(D, "P server roles", guild_id=12345); check("only works in the support server" in text(r), "server roles refused elsewhere")
+h, r = run(D, "P server"); check(h and not any(x.get("embed") for x in r), "plain server stays owner-only")
+m = msg(OWNER, "server roles"); check(bot.match_noprefix(m) == ("server", "roles"), "noprefix works")
+
 print("fails=", fails)
 sys.exit(1 if fails else 0)
