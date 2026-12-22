@@ -2772,6 +2772,9 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}role create @owner x Role Name #ff8800`: make a role (bot owner only)\n"
         f"`{P}roles`: the roles you own or co-own. `{P}roles @user`: someone else's (bot owner only)\n"
         f"`{P}server roles`: every role in the server with its position, `(H)` if hoisted\n"
+        "\n**🏷️ Tags**\n"
+        f"`{P}tag`: see the tags your support server roles give you\n"
+        f"`{P}tag <name>`: show one of them. `{P}tag none` hides your tag, `{P}tag auto` goes back to your highest role's\n"
         "\n**⚙️ Server settings**\n"
         f"`{P}ms settings`: chording and chord flagging. `{P}chess timed settings`: your timed chess settings\n"
         f"`{P}disable pocho|chess|minesweeper|4row|ttt|bs [#channel ...]`, `{P}enable ...`: server admins turn a game off or on. `{P}disabled` lists what's off\n"
@@ -2779,7 +2782,6 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         "\n**ℹ️ Info**\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}market`: the cosmetics market (coming soon)\n"
-        f"`{P}tag`: see the tags your support server roles give you, `{P}tag <name>` to show one, `{P}tag none` to hide, `{P}tag auto` for your highest role's\n"
         f"`{P}commands [pocho|ms|chess|4row|ttt|bs|more]`: this help\n"
         "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/top` (daily or weekly boards), `/profile`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
     )
@@ -3435,13 +3437,13 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         elif word == "owner":
             flags.set("tag_owner", True)
         elif word:
-            return await say(f"❌ Use `{PREFIX}tag owner` or `{PREFIX}tag developer`.")
+            return await message.channel.send(embed=tag_embed(f"❌ Use `{PREFIX}tag owner` or `{PREFIX}tag developer`.", "bad"))
         shown = (f"{emo('pocho_owner', '👑')} [OWNER]" if flags.get("tag_owner")
                  else f"{emo('pocho_developer', '💻')} [DEVELOPER]")
-        return await say(
-            f"Your tag is {shown}. Switch it with `{PREFIX}tag owner` or `{PREFIX}tag developer`. "
+        return await message.channel.send(embed=tag_embed(
+            f"Your tag is {shown}. Switch it with `{PREFIX}tag owner` or `{PREFIX}tag developer`.\n"
             f"Custom emojis, added with `{PREFIX}addemoji`: `pocho_owner` (owner tag), `pocho_developer` (developer tag), "
-            f"`pocho_tester` (tester tag). `{PREFIX}delemoji name` removes one so you can add a new image.")
+            f"`pocho_tester` (tester tag). `{PREFIX}delemoji name` removes one so you can add a new image."), allowed_mentions=NO_PINGS)
 
     if command == "noprefix":
         word = rest.strip().lower()
