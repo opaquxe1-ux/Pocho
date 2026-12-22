@@ -1,0 +1,339 @@
+# Custom roles for the support server only: `P role @user x` gives or removes a role, `P roles` lists the ones you manage.
+# This file is run by bot.py (see _include) inside bot.py's own namespace, so it shares every name with it.
+# (Not to be confused with `roles`, bot.py's moderation badges.)
+
+import customroles as crl
+
+SUPPORT_GUILD_ID = int(os.environ.get("SUPPORT_GUILD_ID", "0") or 0)
+CUSTOMROLES_PATH = os.environ.get("CUSTOMROLES_FILE", "custom_roles.json")
+custom_roles = crl.CustomRoles(CUSTOMROLES_PATH)
+ROLE_SUBCOMMANDS = {"create", "coown", "uncoown", "transfer", "purge", "delete"}
+ROLE_LIMIT = 240          # Discord allows 250 roles in a server; stop a little early
+HEX_COLOR = re.compile(r"#([0-9a-fA-F]{6})")
+
+
+def crole_embed(text: str, kind: str = "ok", title: str = "🎭 Roles") -> discord.Embed:
+    color = {"ok": discord.Color.green(), "bad": discord.Color.red(), "info": discord.Color.blurple(),
+             "warn": discord.Color.orange()}[kind]
+    return discord.Embed(title=title, description=text[:4000], color=color)
+
+
+async def crole_send(message, text: str, kind: str = "ok", title: str = "🎭 Roles", ping: Optional[int] = None):
+    mentions = discord.AllowedMentions(users=[discord.Object(ping)]) if ping else NO_PINGS
+    try:
+        return await message.channel.send(content=f"<@{ping}>" if ping else None,
+                                          embed=crole_embed(text, kind, title), allowed_mentions=mentions)
+    except discord.HTTPException:
+        return None
+
+
+def crole_guild() -> Optional[discord.Guild]:
+    if bot_client is None or not SUPPORT_GUILD_ID:
+        return None
+    return bot_client.get_guild(SUPPORT_GUILD_ID)
+
+
+def crole_sync(guild: discord.Guild) -> None:
+    """Forget roles that someone deleted by hand in Discord."""
+    if guild.roles:
+        custom_roles.forget_missing({r.id for r in guild.roles})
+
+
+def crole_resolve(uid: int, shortcut: str) -> tuple[int, dict, str]:
+    """(role id, entry, 'owner'|'co'|'bot') for a shortcut the person may act on. Raises RoleError."""
+    word = (shortcut or "").strip().lower()
+    mine = custom_roles.find(uid, word)
+    if mine:
+        return mine
+    if uid == OWNER_ID:
+        found = custom_roles.find_any(word)
+        if len(found) == 1:
+            return found[0][0], found[0][1], "bot"
+        if len(found) > 1:
+            raise crl.RoleError(f"More than one role uses `{word}`. Use it from the account that manages the one you mean.")
+    raise crl.RoleError(f"You don't manage a role with the shortcut `{word}`. `{PREFIX}roles` lists yours.")
+
+
+async def crole_member(guild: discord.Guild, uid: int) -> Optional[discord.Member]:
+    member = guild.get_member(uid)
+    if member:
+        return member
+    try:
+        return await guild.fetch_member(uid)
+    except discord.NotFound:
+        return None
+
+
+def crole_forbidden_text() -> str:
+    return ("I'm not allowed to do that. I need the **Manage Roles** permission, and my own role has to sit "
+            "above the custom roles in Server Settings → Roles.")
+
+
+class RoleTransferView(GuardedView):
+    """The new owner presses Accept. Only ownership transfers need this."""
+
+    def __init__(self, role_id: int, from_uid: int, to_uid: int):
+        super().__init__(timeout=600)
+        self.role_id, self.from_uid, self.to_uid = role_id, from_uid, to_uid
+        self.done = False
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != self.to_uid:
+            await interaction.response.send_message("Only the person who was offered the role can answer.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Accept ownership", style=discord.ButtonStyle.success)
+    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.done:
+            return await interaction.response.send_message("This offer is finished.", ephemeral=True)
+        self.done = True
+        entry = custom_roles.get(self.role_id)
+        if entry is None or entry["owner"] != self.from_uid:
+            self.stop()
+            return await interaction.response.edit_message(
+                embed=crole_embed("❌ This role changed hands or was deleted, so the offer no longer applies.", "bad"), view=None)
+        try:
+            custom_roles.transfer(self.role_id, self.to_uid)
+        except crl.RoleError as err:
+            self.stop()
+            return await interaction.response.edit_message(embed=crole_embed(f"❌ {err}", "bad"), view=None)
+        self.stop()
+        await interaction.response.edit_message(embed=crole_embed(
+            f"🤝 <@{self.to_uid}> is now the owner of **{entry['name']}** (`{entry['shortcut']}`).\n"
+            "Who wears the role didn't change.", "ok"), view=None)
+
+    @discord.ui.button(label="Decline", style=discord.ButtonStyle.secondary)
+    async def decline(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.done = True
+        self.stop()
+        await interaction.response.edit_message(embed=crole_embed(
+            f"<@{self.to_uid}> declined. <@{self.from_uid}> still owns the role.", "warn"), view=None)
+
+
+class RoleConfirmView(GuardedView):
+    """Purge and delete ask first."""
+
+    def __init__(self, role_id: int, uid: int, action: str):
+        super().__init__(timeout=120)
+        self.role_id, self.uid, self.action = role_id, uid, action
+        self.confirm.label = "Yes, purge" if action == "purge" else "Yes, delete"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != self.uid:
+            await interaction.response.send_message("Only the person who asked can answer.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(embed=crole_embed("⏳ Working on it...", "info"), view=None)
+        guild = crole_guild()
+        entry = custom_roles.get(self.role_id)
+        role = guild.get_role(self.role_id) if guild else None
+        if guild is None or entry is None or role is None:
+            return await interaction.edit_original_response(embed=crole_embed("❌ That role is gone already.", "bad"))
+        try:
+            if self.action == "purge":
+                n = await crole_purge(guild, role, entry)
+                text = f"🧹 **{entry['name']}** was taken off **{n}** member(s). The role, its owner and its shortcut are untouched."
+            else:
+                await role.delete(reason=f"Custom role deleted by {interaction.user}")
+                custom_roles.delete(self.role_id)
+                text = f"🗑️ **{entry['name']}** (`{entry['shortcut']}`) was deleted."
+        except discord.Forbidden:
+            return await interaction.edit_original_response(embed=crole_embed("❌ " + crole_forbidden_text(), "bad"))
+        except discord.HTTPException as err:
+            return await interaction.edit_original_response(embed=crole_embed(f"❌ Discord refused: {err}", "bad"))
+        await interaction.edit_original_response(embed=crole_embed(text, "ok"))
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(embed=crole_embed("Cancelled. Nothing was changed.", "info"), view=None)
+
+
+async def crole_purge(guild: discord.Guild, role: discord.Role, entry: dict) -> int:
+    """Take the role off everyone wearing it. Returns how many were changed."""
+    ids = set(entry.get("wearers", [])) | {m.id for m in role.members}
+    done = 0
+    for uid in ids:
+        member = await crole_member(guild, uid)
+        if member is not None and role in member.roles:
+            await member.remove_roles(role, reason="Custom role purge")
+            done += 1
+            await asyncio.sleep(0.3)
+    custom_roles.clear_wearers(role.id)
+    return done
+
+
+def role_usage() -> str:
+    P = PREFIX
+    return (
+        f"`{P}role @user x`: give the role with shortcut `x`, or take it off if they already wear it\n"
+        f"`{P}role coown @user x` / `{P}role uncoown @user x`: let them give and remove the role too (owner only)\n"
+        f"`{P}role transfer @user x`: hand over ownership. They must press Accept\n"
+        f"`{P}role purge x`: take the role off everyone. `{P}role delete x`: delete it (owner only, asks first)\n"
+        f"`{P}roles`: the roles you own or co-own\n"
+        "Owning a role is not the same as wearing it: ownership only lets you manage it.")
+
+
+async def role_prefix(message, uid: int, rest: str) -> None:
+    guild = crole_guild()
+    if getattr(message.guild, "id", None) != SUPPORT_GUILD_ID or guild is None:
+        return await crole_send(message, "Custom roles only work in the support server.", "bad")
+    crole_sync(guild)
+    tokens = rest.split()
+    if not tokens:
+        return await crole_send(message, role_usage(), "info")
+    sub = tokens[0].lower()
+    try:
+        if sub == "create":
+            return await role_create(message, uid, guild, rest)
+        if sub in ("coown", "uncoown", "transfer"):
+            return await role_manage(message, uid, guild, sub, tokens[1:])
+        if sub in ("purge", "delete"):
+            return await role_purge_delete(message, uid, guild, sub, tokens[1:])
+        return await role_wear(message, uid, guild, tokens)
+    except crl.RoleError as err:
+        await crole_send(message, f"❌ {err}", "bad")
+    except discord.Forbidden:
+        await crole_send(message, "❌ " + crole_forbidden_text(), "bad")
+    except discord.HTTPException as err:
+        await crole_send(message, f"❌ Discord refused: {err}", "bad")
+
+
+async def role_create(message, uid: int, guild: discord.Guild, rest: str) -> None:
+    if uid != OWNER_ID:
+        raise crl.RoleError("Only the bot owner can make new custom roles.")
+    parts = rest.split(None, 3)   # create @user shortcut Name...
+    if len(parts) < 4 or parse_user(parts[1]) is None:
+        raise crl.RoleError(f"Use `{PREFIX}role create @owner shortcut Role name` (add `#ff8800` at the end for a colour).")
+    owner = parse_user(parts[1])
+    shortcut = crl.clean_shortcut(parts[2])
+    name_text = parts[3]
+    color = discord.Color.default()
+    m = HEX_COLOR.search(name_text.split()[-1])
+    if m and len(name_text.split()) > 1:
+        color = discord.Color(int(m.group(1), 16))
+        name_text = name_text.rsplit(None, 1)[0]
+    name = crl.clean_name(name_text)
+    if await crole_member(guild, owner) is None:
+        raise crl.RoleError("That person isn't in the support server.")
+    if len(guild.roles) >= ROLE_LIMIT:
+        raise crl.RoleError("The server is close to Discord's 250 role limit.")
+    custom_roles._check_free(owner, shortcut)
+    role = await guild.create_role(name=name, permissions=discord.Permissions.none(), colour=color,
+                                   mentionable=False, hoist=False, reason=f"Custom role made by {message.author}")
+    try:
+        custom_roles.create(role.id, name, shortcut, owner)
+    except crl.RoleError:
+        await role.delete(reason="Couldn't register the custom role")
+        raise
+    await crole_send(message, f"✅ Made {role.mention} for <@{owner}> with the shortcut `{shortcut}`.\n"
+                              f"They own it but don't wear it yet. They can use `{PREFIX}role @user {shortcut}`.")
+
+
+async def role_wear(message, uid: int, guild: discord.Guild, tokens: list[str]) -> None:
+    if len(tokens) < 2 or parse_user(tokens[0]) is None:
+        raise crl.RoleError(f"Use `{PREFIX}role @user shortcut`. `{PREFIX}role` shows every option.")
+    target = parse_user(tokens[0])
+    role_id, entry, _lvl = crole_resolve(uid, tokens[1])
+    role = guild.get_role(role_id)
+    if role is None:
+        raise crl.RoleError("That role no longer exists in the server.")
+    member = await crole_member(guild, target)
+    if member is None:
+        raise crl.RoleError("That person isn't in the support server.")
+    if member.bot:
+        raise crl.RoleError("Bots can't wear custom roles.")
+    if role in member.roles:
+        await member.remove_roles(role, reason=f"Custom role removed by {message.author}")
+        custom_roles.remove_wearer(role_id, target)
+        await crole_send(message, f"➖ Took {role.mention} off <@{target}>.")
+    else:
+        await member.add_roles(role, reason=f"Custom role given by {message.author}")
+        custom_roles.add_wearer(role_id, target)
+        await crole_send(message, f"➕ Gave {role.mention} to <@{target}>.")
+
+
+async def role_manage(message, uid: int, guild: discord.Guild, sub: str, tokens: list[str]) -> None:
+    if len(tokens) < 2 or parse_user(tokens[0]) is None:
+        raise crl.RoleError(f"Use `{PREFIX}role {sub} @user shortcut`.")
+    target = parse_user(tokens[0])
+    role_id, entry, lvl = crole_resolve(uid, tokens[1])
+    if lvl == "co":
+        raise crl.RoleError("Only the owner of a role can do that. Co-owners can give and remove it.")
+    role = guild.get_role(role_id)
+    label = role.mention if role else f"**{entry['name']}**"
+    if await crole_member(guild, target) is None:
+        raise crl.RoleError("That person isn't in the support server.")
+    if sub == "coown":
+        added = custom_roles.add_coowner(role_id, target)
+        text = (f"🤝 <@{target}> is now a co-owner of {label}. They can give and remove it, not more."
+                if added else f"<@{target}> is already a co-owner of {label}.")
+        return await crole_send(message, text)
+    if sub == "uncoown":
+        removed = custom_roles.remove_coowner(role_id, target)
+        text = (f"✅ <@{target}> is no longer a co-owner of {label}." if removed
+                else f"<@{target}> isn't a co-owner of {label}.")
+        return await crole_send(message, text)
+    # transfer
+    if target == entry["owner"]:
+        raise crl.RoleError(f"<@{target}> already owns this role.")
+    view = RoleTransferView(role_id, entry["owner"], target)
+    await message.channel.send(
+        content=f"<@{target}>", allowed_mentions=discord.AllowedMentions(users=[discord.Object(target)]), view=view,
+        embed=crole_embed(f"🎁 <@{entry['owner']}> wants to give you ownership of {label} (`{entry['shortcut']}`).\n"
+                          "Press **Accept ownership** to take it. This only moves ownership. Who wears the role stays the same.", "info"))
+
+
+async def role_purge_delete(message, uid: int, guild: discord.Guild, sub: str, tokens: list[str]) -> None:
+    if not tokens:
+        raise crl.RoleError(f"Use `{PREFIX}role {sub} shortcut`.")
+    role_id, entry, lvl = crole_resolve(uid, tokens[0])
+    if lvl == "co":
+        raise crl.RoleError("Only the owner of a role can do that.")
+    role = guild.get_role(role_id)
+    label = role.mention if role else f"**{entry['name']}**"
+    if sub == "purge":
+        text = f"🧹 Take {label} off **everyone** who wears it? The role stays, and so do its owner and shortcut."
+    else:
+        text = f"🗑️ Delete {label} completely? Everyone loses it and the shortcut `{entry['shortcut']}` is freed. This can't be undone."
+    await message.channel.send(embed=crole_embed(text, "warn"), view=RoleConfirmView(role_id, uid, sub), allowed_mentions=NO_PINGS)
+
+
+def roles_list_text(uid: int) -> str:
+    rows = custom_roles.managed_by(uid)
+    if not rows:
+        return "You don't own or co-own any custom roles."
+    lines = []
+    for role_id, entry, lvl in rows:
+        tag = "owner" if lvl == "owner" else f"co-owner · owner <@{entry['owner']}>"
+        lines.append(f"<@&{role_id}> `{entry['shortcut']}` · {tag} · worn by {len(entry['wearers'])}")
+    return "\n".join(lines)
+
+
+async def roles_prefix(message, uid: int, rest: str) -> None:
+    guild = crole_guild()
+    if getattr(message.guild, "id", None) != SUPPORT_GUILD_ID or guild is None:
+        return await crole_send(message, "Custom roles only work in the support server.", "bad")
+    crole_sync(guild)
+    who = uid
+    if rest.strip():
+        other = parse_user(rest.split()[0])
+        if other is None:
+            return await crole_send(message, f"❌ Use `{PREFIX}roles`" + (" or `roles @user`." if uid == OWNER_ID else "."), "bad")
+        if uid != OWNER_ID and other != uid:
+            return await crole_send(message, "❌ You can only see your own roles.", "bad")
+        who = other
+    title = "🎭 Your roles" if who == uid else "🎭 Roles"
+    text = roles_list_text(who)
+    if who != uid:
+        text = f"<@{who}>\n" + text
+    await crole_send(message, text, "info", title)

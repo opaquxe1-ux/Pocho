@@ -133,7 +133,7 @@ class PuzzleStats:
         """Record a solve and return the player's streak (days in a row, today included)."""
         entry = self._entry(day, uid)
         if entry["solved_at"] is not None:
-            return self.streak(uid)
+            return self.streak(uid, day)
         entry["solved_at"] = time.time() if now is None else now
         p = self.data["players"].setdefault(str(int(uid)), {"solved": 0, "last": "", "streak": 0, "best": 0})
         yesterday = (datetime.date.fromisoformat(day) - datetime.timedelta(days=1)).isoformat()

@@ -12,6 +12,17 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "3.5",
+        "title": "Custom roles in the support server",
+        "sections": [
+            ("🎭 P role", [
+                "Role owners give roles with `P role @user x` (x is the role's shortcut). Use it again to take the role off. Only works in the support server.",
+                "Owners can add co-owners (`P role coown @user x`, who can give and remove the role) and hand over ownership (`P role transfer @user x`, the new owner presses Accept).",
+                "`P role purge x` takes the role off everyone, `P role delete x` deletes it. `P roles` lists the roles you own or co-own.",
+            ]),
+        ],
+    },
+    {
         "version": "3.4",
         "title": "Play Pocho against the bot",
         "sections": [

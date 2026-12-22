@@ -24,6 +24,8 @@ Environment variables:
   FOURROW_IDLE_MINUTES (optional) minutes a player may take per move in 4 in a Row before forfeiting (default 30)
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   GAMELOG_FILE   (optional) finished games kept for history and replays (default game_log.json)
+  SUPPORT_GUILD_ID (optional) The support server's ID. Custom roles (`P role`) only work there; empty turns them off
+  CUSTOMROLES_FILE (optional) Who owns, co-owns and wears the custom roles (default custom_roles.json)
   PERIODSTATS_FILE (optional) daily and weekly win counts for the boards (default period_stats.json)
   PUZZLE_FILE    (optional) who solved the daily puzzles, and streaks (default puzzle_stats.json)
   ERRORS_FILE    (optional) where the saved error log for `P debug` goes (default errors.json)
@@ -135,7 +137,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"),
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"),
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -1846,6 +1848,7 @@ _include("bot_history")
 _include("bot_profile")
 _include("bot_puzzle")
 _include("bot_pochobot")
+_include("bot_roles")
 
 
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
@@ -2470,7 +2473,7 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -2741,6 +2744,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}prefix`: see or change the command prefix\n"
         f"`{P}profile` (or `{P}profile @user`): a picture card with your results in every game\n"
         f"`{P}puzzle`: today's chess puzzle (mate in 2). Answer with the button so nobody sees it. `{P}puzzle top`: today's solvers and the all-time board\n"
+        f"`{P}role @user x`, `{P}roles`: custom roles (support server only). `{P}role` shows every option\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}market`: the cosmetics market (coming soon)\n"
         f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
@@ -3539,7 +3543,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle",
+    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles",
 }
 
 
@@ -3612,6 +3616,10 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "profile pics are nice" is just chat
     if command == "puzzle" and rest and rest.lower() not in ("top", "lb", "leaderboard", "board", "boards"):
         return None   # "puzzle me this" is just chat
+    if command == "role" and not (rest and (rest.split()[0].lower() in ROLE_SUBCOMMANDS or USER_TOKEN.fullmatch(rest.split()[0]))):
+        return None   # "role models are great" is just chat
+    if command == "roles" and rest and not USER_TOKEN.fullmatch(rest.split()[0]):
+        return None   # "roles are fun" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
     if command == "server" and rest and not re.fullmatch(r"\d{15,25}", rest):
@@ -3758,6 +3766,10 @@ async def handle_prefix(message: discord.Message) -> bool:
         await profile_prefix(message, uid, rest)
     elif command == "puzzle":
         await puzzle_prefix(message, uid, rest)
+    elif command == "role":
+        await role_prefix(message, uid, rest)
+    elif command == "roles":
+        await roles_prefix(message, uid, rest)
     elif command in ("inv", "inventory"):
         await message.channel.send(embed=cos_inventory_embed(uid))
     elif command == "owned":
