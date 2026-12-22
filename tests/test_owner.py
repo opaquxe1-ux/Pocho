@@ -88,8 +88,8 @@ async def main():
     m = msg("p remove <@31> f blacklist"); await bot.handle_prefix(m)
     assert "delete_after" not in m.channel.send.call_args.kwargs
     m = msg("p bans"); await bot.handle_prefix(m); assert "delete_after" not in m.channel.send.call_args.kwargs
-    assert "[OWNER]" in m.channel.send.call_args.kwargs["embed"].footer.text and "Bans and blacklist" in said(m)
-    m = msg("p draw", uid=2); await bot.handle_prefix(m); assert "[OWNER]" not in said(m)
+    assert "[DEVELOPER]" in m.channel.send.call_args.kwargs["embed"].footer.text and "Bans and blacklist" in said(m)
+    m = msg("p draw", uid=2); await bot.handle_prefix(m); assert "[DEVELOPER]" not in said(m)
     # banned user is blocked everywhere
     m = msg("p draw", uid=2); await bot.handle_prefix(m)
     assert "banned" in said(m) and "1h" in said(m)

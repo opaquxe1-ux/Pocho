@@ -325,9 +325,11 @@ async def load_custom_emojis(client: discord.Client) -> None:
 
 
 def badge(uid: int) -> str:
-    """[OWNER] or [TESTER] label for replies to that person ('' for everyone else)."""
+    """[DEVELOPER] or [TESTER] label for replies to that person ('' for everyone else)."""
     if uid == OWNER_ID:
-        return f"{emo('pocho_owner', '👑')} **[OWNER]**"
+        if flags.get("tag_owner"):
+            return f"{emo('pocho_owner', '👑')} **[OWNER]**"
+        return f"{emo('pocho_developer', '💻')} **[DEVELOPER]**"
     if roles.has("tester", uid):
         return f"{emo('pocho_tester', '🧪')} **[TESTER]**"
     return ""
@@ -2479,7 +2481,7 @@ OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup", "coown", "uncoown",
     "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update",
-    "server", "servers",
+    "server", "servers", "tag",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
 EMOJI_NAME = re.compile(r"\w{2,32}")
@@ -2508,7 +2510,7 @@ class PrefixContext:
 
 async def reply_temp(message: discord.Message, text: str, seconds: Optional[int] = None) -> None:
     """Reply in the channel and @ the author. Replies stay (nothing auto-deletes).
-    The owner gets a crown and an [OWNER] tag. `seconds` is ignored and only kept so old
+    The owner gets a laptop and a [DEVELOPER] tag. `seconds` is ignored and only kept so old
     calls still work."""
     tag = badge(message.author.id)
     who = f"{tag} {message.author.mention}" if tag else message.author.mention
@@ -2576,9 +2578,9 @@ def info_embeds(text: str, title: Optional[str] = None, footer: Optional[str] = 
 
 
 def footer_for(user) -> str:
-    """'Requested by 👑 [OWNER] Name' (plain text: footers can't show custom emojis)."""
+    """'Requested by 💻 [DEVELOPER] Name' (plain text: footers can't show custom emojis)."""
     uid = getattr(user, "id", 0)
-    tag = "👑 [OWNER] " if uid == OWNER_ID else ("🧪 [TESTER] " if roles.has("tester", uid) else "")
+    tag = ("👑 [OWNER] " if flags.get("tag_owner") else "💻 [DEVELOPER] ") if uid == OWNER_ID else ("🧪 [TESTER] " if roles.has("tester", uid) else "")
     name = getattr(user, "display_name", None)
     name = name if isinstance(name, str) else ""
     return f"Requested by {tag}{name}".strip()
@@ -2849,6 +2851,7 @@ OWNER_HELP = (
     f"`{PREFIX}addwin @user 3`, `{PREFIX}addloss @user 2`: add wins or losses (negative numbers remove them)\n"
     f"`{PREFIX}resetstats @user`: wipe their stats in this server\n"
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
+    f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
     f"`{PREFIX}disable pocho|chess|minesweeper|4row|ttt|bs [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
@@ -3403,6 +3406,19 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             return await say(f"🧹 Cleared {errorlog.clear()} logged errors.")
         return await send_info(message, debug_text())
 
+    if command == "tag":
+        word = rest.strip().lower()
+        if word in ("dev", "developer"):
+            flags.set("tag_owner", False)
+        elif word == "owner":
+            flags.set("tag_owner", True)
+        elif word:
+            return await say(f"❌ Use `{PREFIX}tag owner` or `{PREFIX}tag developer`.")
+        shown = "👑 [OWNER]" if flags.get("tag_owner") else "💻 [DEVELOPER]"
+        return await say(
+            f"Your tag is {shown}. Switch it with `{PREFIX}tag owner` or `{PREFIX}tag developer`. "
+            f"Custom emojis: add one named `pocho_owner` (owner tag) or `pocho_developer` (developer tag) with `{PREFIX}addemoji`.")
+
     if command == "noprefix":
         word = rest.strip().lower()
         if word not in ("", "on", "off"):
@@ -3554,7 +3570,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
-    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
     "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles",
 }
 
@@ -3632,6 +3648,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "role models are great" is just chat
     if command == "roles" and rest and not USER_TOKEN.fullmatch(rest.split()[0]):
         return None   # "roles are fun" is just chat
+    if command == "tag" and rest.lower() not in ("owner", "developer", "dev"):
+        return None   # "tag me" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
     if command == "server" and rest and rest.lower() != "roles" and not re.fullmatch(r"\d{15,25}", rest):

@@ -28,7 +28,7 @@ async def main():
     # attachment
     m = msg("p addemoji wild", atts=[att()]); await bot.handle_prefix(m)
     c.create_application_emoji.assert_awaited_once(); assert c.create_application_emoji.call_args.kwargs["name"] == "wild"
-    assert "Added" in said(m) and "[OWNER]" in said(m); m.delete.assert_awaited()
+    assert "Added" in said(m) and "[DEVELOPER]" in said(m); m.delete.assert_awaited()
     # errors
     for text, atts, expect in [("p addemoji wild", [], "Attach an image"), ("p addemoji wild", [att(300000)], "under 256"),
                                ("p addemoji wild", [att(10, "text/plain")], "isn't an image"), ("p addemoji w!ld", [att()], "letters, numbers"), ("p addemoji", [att()], "Attach an image")]:

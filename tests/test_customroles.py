@@ -157,5 +157,13 @@ h, r = run(D, "P server roles", guild_id=12345); check("only works in the suppor
 h, r = run(D, "P server"); check(h and not any(x.get("embed") for x in r), "plain server stays owner-only")
 m = msg(OWNER, "server roles"); check(bot.match_noprefix(m) == ("server", "roles"), "noprefix works")
 
+# ---- owner tag switch
+check("[DEVELOPER]" in bot.badge(OWNER), "default tag is developer")
+h, r = run(OWNER, "P tag owner")
+check("[OWNER]" in bot.badge(OWNER) and "[OWNER]" in bot.footer_for(MagicMock(id=OWNER, display_name="x")), "tag is owner now")
+h, r = run(A, "P tag developer"); check(bot.flags.get("tag_owner") is True, "non-owner can't switch it")
+h, r = run(OWNER, "P tag developer"); check("[DEVELOPER]" in bot.badge(OWNER) and "[DEVELOPER]" in bot.footer_for(MagicMock(id=OWNER, display_name="x")), "back to developer")
+check("[DEVELOPER]" not in bot.badge(A), "others never get it")
+
 print("fails=", fails)
 sys.exit(1 if fails else 0)

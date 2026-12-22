@@ -37,7 +37,7 @@ async def main():
         m = msg(bad); await bot.handle_prefix(m); assert "❌" in said(m), bad
     # role holder can add + list, but not delete
     m = msg("p addemoji pocho_draw", uid=U, atts=[att()]); await bot.handle_prefix(m)
-    c.create_application_emoji.assert_awaited_once(); assert "Added" in said(m) and "[OWNER]" not in said(m)
+    c.create_application_emoji.assert_awaited_once(); assert "Added" in said(m) and "[DEVELOPER]" not in said(m)
     m = msg("p emojis", uid=U); await bot.handle_prefix(m); assert "pocho_draw" in said(m)
     m = msg("p delemoji pocho_draw", uid=U); await bot.handle_prefix(m); assert "loser" in said(m)
     # taking it away
@@ -48,7 +48,7 @@ async def main():
     m = msg("p draw", uid=U); await bot.handle_prefix(m); assert "[TESTER]" not in said(m)
     m = msg(f"p make <@{U}> tester"); await bot.handle_prefix(m); assert "TESTER" in said(m)
     m = msg("p draw", uid=U); await bot.handle_prefix(m); assert said(m).startswith("🧪 **[TESTER]** <@") , said(m)
-    m = msg("p draw"); await bot.handle_prefix(m); assert "[OWNER]" in said(m) and "[TESTER]" not in said(m)
+    m = msg("p draw"); await bot.handle_prefix(m); assert "[DEVELOPER]" in said(m) and "[TESTER]" not in said(m)
     m = msg(f"p unmake <@{U}> tester"); await bot.handle_prefix(m); assert "no longer" in said(m)
     m = msg("p draw", uid=U); await bot.handle_prefix(m); assert "[TESTER]" not in said(m)
     bot.roles.add("tester", U); assert bot.roles.__class__(bot.roles.path).has("tester", U)   # persisted
