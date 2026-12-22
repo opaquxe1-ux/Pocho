@@ -135,7 +135,7 @@ async def full_game():
     t = await open_game(ch, 7, ["mafia", "mafia", "doctor", "detective", "villager", "villager", "villager"]); g = t.game
     await until(lambda: isinstance(t.view, bot.MafiaRoleView), "night 1")
     night = t.message; check("Night 1" in words(night) and night.kw["content"].count("<@") == 7 and not any(r in words(night) for r in (f"<@{U[0]}> 🔪",)), "night post pings all")
-    check(ch.threads[0].added == U[:2] and "private chat: <#777>" in words(night), "mafia added to the thread, link shown")
+    check(ch.threads[0].added == U[:2] and "private chat" in words(night) and "<#777>" not in words(night), "mafia added to the thread, link not public")
     check(len(ch.threads) == 1 and f"<@{U[0]}>" in ch.threads[0].sent[0]["content"] and U[2] not in [int(x) for x in ch.threads[0].sent[0]["content"].replace("<@", "").replace(">", "").split()], "thread has only the mafia")
     rv = t.view; label = "My role & night action"
     i = await press(rv, label, U[4]); k = i.shown(); check(k["ephemeral"] and "Villager" in k["embed"].title and "view" not in k, "villager sees no buttons")
@@ -218,12 +218,61 @@ async def test_mode():
     msg.guild.fetch_member = AsyncMock(return_value=SimpleNamespace(display_name="Jack Sparrow")); msg.guild.get_member = lambda i: None
     await bot.handle_prefix(msg); t = bot.mafia_tables[60]; check(t.name(U[5]) == "Jack Sparrow", "P as uses the real name"); bot.maf_close(t)
 
+class RoomChannel(Channel, discord.TextChannel):
+    __slots__ = ("sent", "threads", "ok", "fail", "own", "me_perms", "guild", "__dict__")
+    def __init__(self, cid, guild): Channel.__init__(self, cid); self.guild = guild; self.own = {}; self.me_perms = {}
+    def permissions_for(self, who):
+        return SimpleNamespace(manage_messages=getattr(who, "id", 0) == 900, manage_roles=True) if who is not self.guild.me else SimpleNamespace(**{**{a: True for a, _ in bot.MAFIA_ROOM_NEEDS}, **self.me_perms})
+    def overwrites_for(self, o): return discord.PermissionOverwrite.from_pair(discord.Permissions(self.own.get(o.id, (0, 0))[0]), discord.Permissions(self.own.get(o.id, (0, 0))[1]))
+def room_msg(ch, uid, text, admin=False):
+    x = message(ch, uid, text); x.guild = ch.guild; x.author.guild_permissions = SimpleNamespace(manage_guild=admin); x.delete = AsyncMock(); return x
+async def rooms():
+    guild = SimpleNamespace(id=5, me=object()); ch, other = RoomChannel(70, guild), RoomChannel(71, guild); byid = {70: ch, 71: other}; guild.get_channel = byid.get
+    class Http:
+        refuse_big = False
+        async def edit_channel_permissions(self, cid, uid, a, d, kind, reason=None):
+            if self.refuse_big and discord.Permissions(int(d)).add_reactions: raise discord.Forbidden(MagicMock(status=403), "no")
+            assert kind == 1; byid[cid].own[uid] = (int(a), int(d))
+        async def delete_channel_permissions(self, cid, uid, reason=None): byid[cid].own.pop(uid, None)
+    http = Http(); bot.bot_client = SimpleNamespace(http=http, user=None, get_user=lambda u: None)
+    say = lambda c, u, text, admin=False: bot.handle_prefix(room_msg(c, u, text, admin))
+    await say(ch, U[0], "P mafia channel <#70>"); check("Only server admins" in words(ch.sent[-1]) and bot.mafia_rooms.channel(5) is None, "admins only")
+    await say(ch, U[0], "P mafia channel <#99>", True); check("Name a text channel" in words(ch.sent[-1]), "bad channel")
+    ch.me_perms = {"manage_roles": False}; await say(ch, U[0], "P mafia channel <#70>", True); check("Manage Permissions" in words(ch.sent[-1]) and "Manage Messages" not in words(ch.sent[-1]), "says what's missing"); ch.me_perms = {}
+    await say(ch, U[0], "P mafia channel <#70>", True); check("✅" in words(ch.sent[-1]) and "⚠️" not in words(ch.sent[-1]) and m.MafiaRooms(bot.mafia_rooms.path).channel(5) == 70, "set and saved")
+    await say(other, U[0], "P mafia"); check("played in <#70>" in words(other.sent[-1]) and 71 not in bot.mafia_tables, "other channels refused")
+    await say(other, bot.OWNER_ID, "P mafia test"); check("played in <#70>" in words(other.sent[-1]), "test too")
+    # game: 0 mafia, 1 doctor, 2 detective, 3-5 villagers; player 3 had own permissions before
+    view = discord.Permissions(view_channel=True, send_messages=True).value; ch.own[U[3]] = (view, 0)
+    bot.MAFIA_NIGHT = bot.MAFIA_VOTE = 5; bot.MAFIA_DAY = 0.3; bot.MAFIA_MIN_NIGHT = 0.01; bot.MAFIA_TICK = 0.005
+    t = await open_game(ch, 6, ["mafia", "doctor", "detective", "villager", "villager", "villager"]); g = t.game
+    await until(lambda: isinstance(t.view, bot.MafiaRoleView), "night"); check(t.room and "Only living players can talk" in words(t.message), "room announced")
+    alive, outsider, stop = room_msg(ch, U[1], "hi"), room_msg(ch, 5555, "", True), room_msg(ch, 900, "P mafia end")
+    check(not await bot.maf_hush(alive) and not alive.delete.called, "living players talk"); check(await bot.maf_hush(outsider) and outsider.delete.called, "outsiders deleted, even pictures"); check(not await bot.maf_hush(stop), "moderators can still end")
+    away = room_msg(other, 5555, "hi"); check(not await bot.maf_hush(away), "other channels untouched")
+    g.pick(U[0], U[3]); g.pick(U[1], U[1]); g.pick(U[2], U[0]); await until(lambda: g.phase == "day" and U[3] in bot.mafia_rooms.muted(70), "death")
+    a, d = map(discord.Permissions, ch.own[U[3]]); check(d.send_messages and d.add_reactions and not a.send_messages and a.view_channel, "dead: muted but still reads")
+    dead = room_msg(ch, U[3], "it was him"); check(await bot.maf_hush(dead) and dead.delete.called, "dead admin's message deleted")
+    check(m.MafiaRooms(bot.mafia_rooms.path).muted(70) == {U[3]: [view, 0]}, "old permissions saved for a restart")
+    await say(ch, U[0], "P mafia channel off", True); check("game is running" in words(ch.sent[-1]), "no changes mid-game")
+    http.refuse_big = True; await until(lambda: isinstance(t.view, bot.MafiaVoteView), "vote")
+    for u in g.alive[:]: g.vote(u, U[4] if u != U[4] else U[5])
+    await until(lambda: g.round == 2 and U[4] in ch.own, "voted out"); d = discord.Permissions(ch.own[U[4]][1]); check(d.send_messages and not d.add_reactions, "falls back to a plain mute"); http.refuse_big = False
+    await say(ch, U[2], "P mafia leave"); check(U[2] in ch.own or t.closed, "leaver muted")
+    await say(ch, 900, "P mafia end"); await until(lambda: t.task.done(), "ended")
+    check(ch.own == {U[3]: (view, 0)} and bot.mafia_rooms.muted(70) == {}, f"everyone back to normal {ch.own}")
+    after = room_msg(ch, 5555, "gg"); check(not await bot.maf_hush(after), "free talk after the game")
+    # left over from a crash
+    bot.mafia_rooms.remember(70, U[6], None); ch.own[U[6]] = (0, 2048); await bot.maf_unmute_leftovers(); check(U[6] not in ch.own and bot.mafia_rooms.muted_channels() == [], "restart unmutes")
+    await say(ch, U[0], "P mafia channel off", True); check(bot.mafia_rooms.channel(5) is None, "off")
+    bot.bot_client = None
+
 async def main():
-    await lobby_tests(); await full_game(); await other_games(); await slash(); await test_mode()
+    await lobby_tests(); await full_game(); await other_games(); await slash(); await test_mode(); await rooms()
 asyncio.run(main())
 
 bot.flags.set("noprefix", True)
-for text, ok in (("mafia", True), ("mafia join", True), ("mafia top weekly", True), (f"mafia stats <@{U[0]}>", True), ("lb mafia", True), ("mafia test 10 jester", True), ("mafia test this please", False), ("mafia is fun", False), ("mafia start already guys", False)):
+for text, ok in (("mafia", True), ("mafia join", True), ("mafia top weekly", True), (f"mafia stats <@{U[0]}>", True), ("lb mafia", True), ("mafia test 10 jester", True), ("mafia test this please", False), ("mafia channel <#123>", True), ("mafia channel off", True), ("mafia channel sucks", False), ("mafia is fun", False), ("mafia start already guys", False)):
     r = bot.match_noprefix(message(Channel(1), bot.OWNER_ID, text)); check((r is not None) == ok, f"no-prefix {text!r}")
 bot.flags.set("noprefix", False)
 print("fails=", fails)

@@ -14,6 +14,9 @@ MAFIA_LOBBY_SECONDS = 900
 MAFIA_TICK = 1.0
 mafia_stats = mfa.MafiaStats(os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"))
 mafia_tables: dict[int, "MafiaTable"] = {}      # channel id -> lobby or running game
+mafia_rooms = mfa.MafiaRooms(os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"))
+MAFIA_ROOM_NEEDS = (("view_channel", "View Channel"), ("send_messages", "Send Messages"), ("embed_links", "Embed Links"),
+                    ("manage_roles", "Manage Permissions (to mute people who are out)"), ("manage_messages", "Manage Messages (to delete their messages)"))
 MAFIA_WINS = {
     "town": ("🏘️ The town wins!", "Every mafia member is out.", discord.Color.green()),
     "mafia": ("🔪 The mafia wins!", "They're at least half of who's left, so nobody can stop them.", discord.Color.dark_red()),
@@ -44,6 +47,7 @@ class MafiaTable:
         self.ends = 0                   # when this phase is over (unix seconds)
         self.dirty = False              # the vote list changed and the message needs an update
         self.closed = False
+        self.room = mafia_rooms.channel(guild_id) == channel.id     # the server's Mafia channel: only living players may talk there
         self.test = False               # the owner's practice game with fake players: never counts
         self.fake_at: dict[int, float] = {}     # when each fake player does something in this phase
 
@@ -53,6 +57,119 @@ class MafiaTable:
 
     def name(self, uid: int) -> str:
         return self.names.get(uid) or client_name(uid) or f"Player {uid % 10000}"
+
+
+# ---- the server's Mafia channel
+def maf_room_missing(channel) -> list[str]:
+    """Permissions Pocho lacks in the Mafia channel."""
+    me = getattr(getattr(channel, "guild", None), "me", None)
+    if me is None:
+        return []
+    perms = channel.permissions_for(me)
+    return [label for attr, label in MAFIA_ROOM_NEEDS if getattr(perms, attr, True) is False]
+
+
+async def maf_set_perms(cid: int, uid: int, pair: Optional[list]) -> None:
+    """Set one person's own permissions in a channel to [allow, deny], or remove them (None). Works for people who left, too."""
+    if pair is None:
+        await bot_client.http.delete_channel_permissions(cid, uid, reason="Mafia game over")
+    else:
+        await bot_client.http.edit_channel_permissions(cid, uid, str(pair[0]), str(pair[1]), 1, reason="Mafia")
+
+
+async def maf_mute(t: MafiaTable, uids) -> None:
+    """Take away the right to talk in the Mafia channel from people who are out. Their old permissions are saved first."""
+    if not t.room or bot_client is None:
+        return
+    for uid in uids:
+        if maf_is_fake(uid):
+            continue
+        allow, deny = (p.value for p in t.channel.overwrites_for(discord.Object(uid)).pair())
+        mafia_rooms.remember(t.channel_id, uid, [allow, deny] if allow or deny else None)
+        for block in (discord.Permissions(send_messages=True, add_reactions=True, send_messages_in_threads=True), discord.Permissions(send_messages=True)):
+            try:
+                await maf_set_perms(t.channel_id, uid, [allow & ~block.value, deny | block.value])
+                break
+            except discord.HTTPException as err:     # the second try asks for less
+                last = err
+        else:
+            mafia_rooms.forget(t.channel_id, uid)
+            note_error("mafia mute", last, f"channel {t.channel_id}")
+
+
+async def maf_unmute(cid: int) -> None:
+    """Give everyone who was muted in this channel their old permissions back."""
+    for uid, pair in mafia_rooms.muted(cid).items():
+        try:
+            await maf_set_perms(cid, uid, pair)
+        except discord.NotFound:
+            pass                    # the channel or the setting is gone already
+        except Exception as err:    # kept in the file, so the next start tries again
+            note_error("mafia unmute", err, f"channel {cid}")
+            continue
+        mafia_rooms.forget(cid, uid)
+
+
+async def maf_unmute_leftovers() -> None:
+    """After a restart no game is running, so nobody should still be muted."""
+    for cid in mafia_rooms.muted_channels():
+        if cid not in mafia_tables:
+            await maf_unmute(cid)
+
+
+async def maf_hush(message) -> bool:
+    """During a game in the Mafia channel, delete what anyone but a living player writes. Admins can't be muted, so this is what stops them.
+    True when the message was handled."""
+    t = mafia_tables.get(message.channel.id)
+    if t is None or not t.room or t.game is None or t.closed or t.game.is_alive(message.author.id):
+        return False
+    parsed = match_command(message, getattr(message.guild, "id", None)) or match_noprefix(message)
+    if parsed and parsed[0] == "mafia" and parsed[1].strip().lower() == "end":
+        return False                # the host and moderators can still stop the game
+    try:
+        await message.delete()
+    except discord.NotFound:
+        pass
+    except discord.HTTPException as err:
+        note_error("mafia hush", err, f"channel {t.channel_id}")
+    return True
+
+
+def maf_room_command(guild, uid: int, can: bool, arg: str) -> discord.Embed:
+    """`P mafia channel [#channel | off]`"""
+    gid = getattr(guild, "id", 0)
+    title, bad = "🔪 Mafia channel", discord.Color.red()
+    now = mafia_rooms.channel(gid)
+    arg = arg.strip()
+    if not arg:
+        if now:
+            return maf_embed(title, f"Mafia is played in <#{now}> on this server. `{PREFIX}mafia channel off` turns that off.")
+        return maf_embed(title, f"No Mafia channel is set, so it can be played anywhere and nobody gets muted. Server admins can pick one with `{PREFIX}mafia channel #channel`.")
+    if not can:
+        return maf_embed(title, "❌ Only server admins (Manage Server) can change this.", bad)
+    if any(t.guild_id == gid and t.game is not None for t in mafia_tables.values()):
+        return maf_embed(title, "❌ A Mafia game is running. Change this when it's over.", bad)
+    if arg.lower() in ("off", "none", "reset"):
+        mafia_rooms.set_channel(gid, None)
+        return maf_embed(title, "✅ Turned off. Mafia can be played in any channel again, and nobody gets muted.", discord.Color.green())
+    m = re.fullmatch(r"<#(\d+)>|(\d{15,25})", arg)
+    channel = guild.get_channel(int(m.group(1) or m.group(2))) if m and guild is not None else None
+    if not isinstance(channel, discord.TextChannel):
+        return maf_embed(title, f"❌ Name a text channel in this server, like `{PREFIX}mafia channel #mafia`.", bad)
+    mafia_rooms.set_channel(gid, channel.id)
+    for t in [t for t in mafia_tables.values() if t.guild_id == gid]:
+        t.room = t.channel_id == channel.id
+    text = (f"✅ Mafia is now played only in <#{channel.id}>. During a game, only living players can talk there: people who die are muted until it ends, "
+            "and messages from admins who are out or anyone not playing are deleted.")
+    missing = maf_room_missing(channel)
+    if missing:
+        text += "\n\n⚠️ I still need these in that channel, or it won't work:\n" + "\n".join(f"• {x}" for x in missing)
+    return maf_embed(title, text, discord.Color.orange() if missing else discord.Color.green())
+
+
+def maf_wrong_room(guild_id: int, cid: int) -> Optional[str]:
+    room = mafia_rooms.channel(guild_id)
+    return f"❌ Mafia is played in <#{room}> on this server." if room and room != cid else None
 
 
 def maf_embed(title: str, text: str, color=None) -> discord.Embed:
@@ -463,7 +580,7 @@ async def maf_open_thread(t: MafiaTable) -> str:
                                             "Plan here. Only your team can read this (and server moderators who can manage threads). "
                                             "Pick your target with the button in the main channel. If you don't agree, the most picks wins, and a tie is random.",
                                             discord.Color.dark_red()))
-        return f"🔪 The mafia have a private chat: {t.thread.mention}. Only they can open it."
+        return "🔪 The mafia have a private chat. If you're one of them, the button below links to it."
     except (discord.HTTPException, AttributeError, TypeError) as err:
         note_error("mafia chat", err, f"channel {t.channel_id}")
         t.thread = None
@@ -485,6 +602,11 @@ async def maf_run(t: MafiaTable) -> None:
     g = t.game
     try:
         note = await maf_open_thread(t)
+        if t.room:
+            missing = maf_room_missing(t.channel)
+            note += "\n\n🤫 Only living players can talk here until the game ends." if not missing else (
+                "\n\n⚠️ I can't fully silence people who are out. I need: " + ", ".join(missing) + ".")
+            note = note.strip()
         report = [maf_embed("🎭 Roles are dealt", f"{maf_setup_text(len(g.players))}\nNobody's role is shown until the game ends." + (f"\n\n{note}" if note else ""))]
         first = True
         while True:
@@ -493,12 +615,14 @@ async def maf_run(t: MafiaTable) -> None:
             first = False
             if await maf_wait(t, MAFIA_NIGHT, g.night_done, MAFIA_MIN_NIGHT):
                 break
-            news = maf_dawn_text(t, g.end_night())
+            result = g.end_night()
+            news = maf_dawn_text(t, result)
             if g.winner():
                 report = [maf_embed(f"☀️ Day {g.round}", news, discord.Color.gold())]
                 await maf_post(t, report)
                 break
             day = min(MAFIA_DAY, MAFIA_TEST_DAY) if t.test else MAFIA_DAY
+            await maf_mute(t, result["dead"])
             t.ends = int(time.time() + day)
             await maf_post(t, [maf_day_embed(t, news)], MafiaRoleView(t, night=False))
             if await maf_wait(t, day):
@@ -515,6 +639,8 @@ async def maf_run(t: MafiaTable) -> None:
             if g.winner():
                 await maf_post(t, report)
                 break
+            if out and not maf_is_fake(out):
+                await maf_mute(t, [out])
             if g.quiet_rounds >= 2:
                 maf_close(t)
                 await maf_post(t, report + [maf_embed("🔪 Mafia", "Nobody has done anything for two rounds, so the game was ended. It doesn't count in anyone's stats.")])
@@ -539,6 +665,8 @@ async def maf_run(t: MafiaTable) -> None:
             pass
     finally:
         maf_close(t)
+        if t.room:
+            await maf_unmute(t.channel_id)
         await maf_close_thread(t)
 
 
@@ -584,6 +712,10 @@ async def maf_walk_out(t: MafiaTable, uid: int) -> Optional[str]:
                              allowed_mentions=NO_PINGS)
     except discord.HTTPException:
         pass
+    if not t.closed and not t.game.winner():
+        await maf_mute(t, [uid])
+        if t.closed:                # the game ended while we were muting them
+            await maf_unmute(t.channel_id)
     return None
 
 
@@ -638,7 +770,7 @@ def maf_history_text(uid: int) -> str:
 
 
 # ---- commands
-MAFIA_WORDS = {"join", "leave", "start", "end", "rules", "top", "lb", "leaderboard", "stats", "history", "test"}
+MAFIA_WORDS = {"join", "leave", "start", "end", "rules", "top", "lb", "leaderboard", "stats", "history", "test", "channel"}
 
 
 async def maf_command(channel, guild_id: int, uid: int, name: str, rest: str, is_mod: bool = False) -> Optional[discord.Embed]:
@@ -664,7 +796,7 @@ async def maf_command(channel, guild_id: int, uid: int, name: str, rest: str, is
     if word == "":
         if t is not None:
             return maf_embed("🔪 Mafia", "A game is already running here." if t.game else f"There's already a lobby here. Press **Join** on it or type `{PREFIX}mafia join`.")
-        error = channel_block(channel.id, "mafia")
+        error = maf_wrong_room(guild_id, channel.id) or channel_block(channel.id, "mafia")
         other = maf_in_use(uid)
         if error is None and other is not None:
             error = f"❌ You're already in a Mafia game in <#{other.channel_id}>. Leave it first."
@@ -731,7 +863,7 @@ async def maf_test(channel, guild_id: int, uid: int, name: str, words: list[str]
     if parsed is None:
         return maf_embed("🔪 Mafia", f"❌ Use `{PREFIX}mafia test [players] [role]`, like `{PREFIX}mafia test 10 jester`.", bad)
     n, role = parsed
-    error = channel_block(channel.id, "mafia")
+    error = maf_wrong_room(guild_id, channel.id) or channel_block(channel.id, "mafia")
     other = maf_in_use(uid)
     if error is None and other is not None:
         error = f"❌ You're already in a Mafia game in <#{other.channel_id}>. Leave it first."
@@ -772,7 +904,12 @@ async def mafia_prefix(message, uid: int, rest: str) -> None:
     is_mod = getattr(message, "owner_proxy", False) is True
     if not is_mod and rest.strip().lower() == "end":
         is_mod = getattr(message.channel.permissions_for(message.author), "manage_messages", False) is True
-    e = await maf_command(message.channel, getattr(message.guild, "id", 0) or 0, uid, name, rest, is_mod)
+    words = rest.split(None, 1)
+    if words and words[0].lower() == "channel":
+        can = can_switch_games(uid, getattr(message.author, "guild_permissions", None), is_mod)
+        e = maf_room_command(message.guild, uid, can, words[1] if len(words) > 1 else "")
+    else:
+        e = await maf_command(message.channel, getattr(message.guild, "id", 0) or 0, uid, name, rest, is_mod)
     if e is not None:
         e.set_footer(text=footer_for(message.author))
         await message.channel.send(embed=e, allowed_mentions=NO_PINGS)

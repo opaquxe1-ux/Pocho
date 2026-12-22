@@ -13,7 +13,7 @@ for s in set(re.findall(r"`([^`]+)`", text)):
     if s.startswith(P):
         body = re.sub(r"\[[^\]]*\]", "", s[len(P):]).strip()
         body = re.sub(r"(\w+)\|[\w|]+", r"\1", body)
-        body = (body.replace("<country>", "germany").replace("<name>", "x").replace("@user", "<@123456789012345678>")
+        body = (body.replace("#channel", "<#123456789012345678>").replace("<country>", "germany").replace("<name>", "x").replace("@user", "<@123456789012345678>")
                 .replace("@role", "<@&123456789012345678>").replace("<custom emoji>", "<:a:123456789012345678>"))
         cmds.add(body)
 skip = {"enable ...", "tag x"}            # placeholders from the help text, not real commands

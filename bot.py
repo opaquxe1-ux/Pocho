@@ -26,6 +26,7 @@ Environment variables:
   GAMELOG_FILE   (optional) finished games kept for history and replays (default game_log.json)
   SUPPORT_GUILD_ID (optional) The support server's ID. Custom roles (`P role`) only work there; empty turns them off
   MAFIA_STATS_FILE (optional) Mafia results (default mafia_stats.json)
+  MAFIA_ROOMS_FILE (optional) Each server's Mafia channel and who is muted there (default mafia_rooms.json)
   MAFIA_NIGHT_SECONDS, MAFIA_DAY_SECONDS, MAFIA_VOTE_SECONDS (optional) Mafia timers (default 45, 120, 45)
   ROLETAGS_FILE (optional) Role-based tags and who chose which (default role_tags.json)
   CUSTOMROLES_FILE (optional) Who owns, co-owns and wears the custom roles (default custom_roles.json)
@@ -141,7 +142,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"),
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"), os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"),
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -1396,6 +1397,7 @@ class PochoBot(discord.Client):
             self._restart_notice_done = True
             await notify_restart(self)
             await announce_back_online(self)
+            await maf_unmute_leftovers()
             loop_tasks["matchmaker"] = asyncio.create_task(matchmaker_loop())
             loop_tasks["chess"] = asyncio.create_task(chess_loop())
             loop_tasks["4row"] = asyncio.create_task(fr_loop())
@@ -1414,7 +1416,11 @@ class PochoBot(discord.Client):
         await super().on_error(event_method, *args, **kwargs)
 
     async def on_message(self, message: discord.Message):
-        if message.author.bot or message.guild is None or not message.content:
+        if message.author.bot or message.guild is None:
+            return
+        if await maf_hush(message):   # before the check for text, so pictures and stickers are caught too
+            return
+        if not message.content:
             return
         if POCHO_WORD.fullmatch(message.content.strip()) and not block_message(message.author.id):
             if await call_pocho(message.channel.id, message.author.id):
@@ -2773,6 +2779,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}mafia stats` (or `{P}mafia stats @user`): wins as town, mafia and jester\n"
             f"`{P}mafia history` (or `{P}mafia history @user`): the last games\n"
             f"`{P}mafia top`: most wins (`{P}mafia top weekly` or `daily`)\n"
+            f"`{P}mafia channel #channel`: server admins pick the only channel Mafia is played in. People who die are muted there until the game ends (`{P}mafia channel off` turns it off)\n"
             f"`{P}disable mafia`, `{P}enable mafia`: server admins turn it off or on\n"
             "`/mafia`: the slash version"
         )
@@ -3711,7 +3718,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     if command == "mafia" and rest.lower().split()[:1] == ["test"]:
         return (command, rest) if maf_test_args(rest.split()[1:]) is not None else None
     if command == "mafia" and rest and not (rest.lower().split()[0] in MAFIA_WORDS and len(rest.split()) <= 2
-                                             and (len(rest.split()) == 1 or USER_TOKEN.fullmatch(rest.split()[1]) or period_word(rest.split()[1]))):
+                                             and (len(rest.split()) == 1 or USER_TOKEN.fullmatch(rest.split()[1]) or period_word(rest.split()[1])
+                                                  or (rest.lower().split()[0] == "channel" and re.fullmatch(r"<#\d+>|\d{15,25}|off", rest.lower().split()[1])))):
         return None   # "mafia is fun" is just chat
     if command == "server" and rest and rest.lower() != "roles" and not re.fullmatch(r"\d{15,25}", rest):
         return None   # "server is down" is just chat

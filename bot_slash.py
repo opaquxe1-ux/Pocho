@@ -170,13 +170,18 @@ async def puzzle_slash(interaction: discord.Interaction, action: Optional[str] =
 
 
 @app_commands.command(name="mafia", description="Mafia: find the killers among you (5 to 15 players)")
-@app_commands.describe(action="What to do (leave empty to open a lobby)", user="Whose stats or history (default: you)")
+@app_commands.describe(action="What to do (leave empty to open a lobby)", user="Whose stats or history (default: you)", channel="For the mafia channel action: which channel")
 @app_commands.choices(action=[app_commands.Choice(name=n, value=v) for n, v in (
     ("join", "join"), ("leave", "leave"), ("start the game", "start"), ("end the game", "end"),
-    ("rules", "rules"), ("leaderboard", "top"), ("stats", "stats"), ("history", "history"))])
+    ("rules", "rules"), ("leaderboard", "top"), ("stats", "stats"), ("history", "history"), ("mafia channel (admins)", "channel"))])
 @app_commands.guild_only()
-async def mafia_slash(interaction: discord.Interaction, action: Optional[str] = None, user: Optional[discord.User] = None):
+async def mafia_slash(interaction: discord.Interaction, action: Optional[str] = None, user: Optional[discord.User] = None,
+                      channel: Optional[discord.TextChannel] = None):
     rest = action or ""
+    if action == "channel":
+        can = can_switch_games(interaction.user.id, interaction.permissions)
+        return await interaction.response.send_message(
+            embed=maf_room_command(interaction.guild, interaction.user.id, can, f"<#{channel.id}>" if channel else ""), ephemeral=True)
     if user is not None and action in ("stats", "history"):
         rest += f" {user.id}"
     await interaction.response.defer(ephemeral=True)
