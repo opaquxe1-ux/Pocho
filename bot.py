@@ -3596,7 +3596,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
-    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "tagrole", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
+    "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "tagrole", "debug", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
     "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles",
 }
 
@@ -3637,6 +3637,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "end" and rest and not rest.isdigit():  # "end of the day" is just chat
         return None
+    if command == "debug" and rest and rest.lower() != "clear":
+        return None  # "debug this" is just chat
     if command == "restart" and rest and rest.lower() != "force":
         return None  # "restart soon" is just chat
     if rest and command in ("stats", "rank") and not USER_TOKEN.fullmatch(rest.split()[0]):
@@ -3674,7 +3676,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "role models are great" is just chat
     if command == "roles" and rest and not USER_TOKEN.fullmatch(rest.split()[0]):
         return None   # "roles are fun" is just chat
-    if command == "tag" and rest.lower() not in ("owner", "developer", "dev", "none", "auto") and rest.lower() not in role_tags.tags:
+    if command == "tag" and rest and rest.lower() not in ("owner", "developer", "dev", "none", "auto") and rest.lower() not in role_tags.tags:
         return None   # "tag me" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
@@ -3687,6 +3689,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     if command in MINI_COMMANDS and rest and not (
         (USER_TOKEN.fullmatch(rest.split()[0]) and len(rest.split()) <= 2)
         or rest.lower() in ("resign", "board", "show", "top", "lb")
+        or (rest.lower().split()[0] in ("history", "replay") and len(rest.split()) <= 2)
         or (rest.lower().split()[0] in ("bot", "ai") and len(rest.split()) <= 2)
         or MINI_COMMANDS[command].parse_move(rest) is not None
     ):
@@ -3694,6 +3697,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     if command in ("4row", "fourrow") and rest and not (
         (USER_TOKEN.fullmatch(rest.split()[0]) and len(rest.split()) <= 2)
         or rest.lower() in ("resign", "board", "show", "top", "lb")
+        or (rest.lower().split()[0] in ("history", "replay") and len(rest.split()) <= 2)
         or (rest.lower().split()[0] in ("bot", "ai") and len(rest.split()) <= 2)
         or rest in ("1", "2", "3", "4", "5", "6", "7")
     ):
@@ -3701,6 +3705,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     if command == "chess" and rest and not (
         (USER_TOKEN.fullmatch(rest.split()[0]) or rest.lower().split()[0] in ("timed", "settings")) and len(rest.split()) <= 5
         or rest.lower() in ("resign", "draw", "accept", "decline", "board", "show", "top", "lb")
+        or (rest.lower().split()[0] in ("history", "replay") and len(rest.split()) <= 2)
         or (rest.lower().split()[0] in ("bot", "ai") and len(rest.split()) <= 2)
     ):
         return None
