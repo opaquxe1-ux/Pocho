@@ -3,8 +3,8 @@
 Flow: night -> day (talk) -> vote -> night -> ...
   * Night: the mafia pick someone to kill (they don't know each other, so they can hit their own), a doctor heals, overdoses or
     revives someone, the detective checks someone, and the vigilante may fire one shot in the whole game. It all happens at dawn.
-  * Doctors: healing the same person several nights in a row can kill them by accident. Each doctor can try to revive each
-    player once. A doctor who overdosed someone on purpose is bad at bringing back overdose victims.
+  * Doctors: healing the same person several nights in a row can kill them by accident. Each doctor has one revive for the
+    whole game. A doctor who overdosed someone on purpose is bad at bringing back overdose victims.
   * Vote: the most votes is voted out. A tie, or at least as many skips, and nobody goes.
 Winning:
   * Town wins when no mafia are left. The mafia win when they are at least half of the living players.
@@ -23,7 +23,7 @@ MIN_PLAYERS, MAX_PLAYERS = 5, 15
 SKIP = 0            # stands for "nobody" in votes, and for "hold fire"
 ROLES = {           # role: (name, emoji, side, what they do)
     "mafia": ("Mafia", "🔪", "mafia", "Each night, pick someone to kill. You don't know who the other mafia are, so be careful: you can hit your own."),
-    "doctor": ("Doctor", "💉", "town", "Each night, do one thing: **heal** someone so they can't be killed, give someone a **lethal overdose**, or **revive** someone who's out."),
+    "doctor": ("Doctor", "💉", "town", "Each night, do one thing: **heal** someone so they can't be killed, give someone a **lethal overdose**, or (once per game) **revive** someone who's out."),
     "detective": ("Detective", "🔍", "town", "Each night, check one person to learn if they are mafia. Once per game you can also make an anonymous announcement."),
     "vigilante": ("Vigilante", "🔫", "town", "You have one bullet for the whole game. Shoot someone at night, or hold your fire."),
     "jester": ("Jester", "🃏", "jester", "Get yourself voted out during the day. If they do it, you win alone."),
@@ -68,7 +68,7 @@ class MafiaGame:
         self.checks: list[tuple[int, bool]] = []   # the detective's results so far
         self.treatments: dict[int, str] = {}            # tonight, per doctor: "heal", "overdose" or "revive"
         self.streaks: dict[int, tuple[int, int]] = {}   # doctor -> (who they keep healing, nights in a row)
-        self.tried_revive: dict[int, set[int]] = {}     # doctor -> players they already used their revive on
+        self.revive_used: set[int] = set()              # doctors who used their one revive
         self.overdosed: dict[int, list[int]] = {}       # doctor -> people they killed on purpose
         self.cause: dict[int, str] = {}                 # why someone is out: "killed", "overdose" or "voted"
         self.announced = False                          # the detective's one announcement
@@ -118,8 +118,7 @@ class MafiaGame:
         role = self.roles[uid]
         if role == "doctor":
             if treatment == "revive":       # living people are listed too; picking one costs nothing
-                used = self.tried_revive.get(uid, set())
-                return [u for u in self.players if u != uid and u not in used and u not in self.left]
+                return [] if uid in self.revive_used else [u for u in self.players if u != uid and u not in self.left]
             return [u for u in self.alive if treatment == "heal" or u != uid]
         if role == "detective":
             seen = {u for u, _bad in self.checks}
@@ -198,7 +197,7 @@ class MafiaGame:
         dead = [u for u in self.players if u in dying]
         revived, failed = [], []
         for doctor, target in revives:
-            self.tried_revive.setdefault(doctor, set()).add(target)
+            self.revive_used.add(doctor)
             if target in alive or target in self.left or target in revived:
                 continue
             if self.rng.random() < self.revive_chance(doctor, target):

@@ -17,7 +17,7 @@ ENTRIES = [
         "sections": [
             ("🔪 Mafia", [
                 "The mafia no longer know who the others are. They chat anonymously as Mafia 1, Mafia 2 and so on, and can kill each other by accident.",
-                "The doctor picks each night: heal, give a lethal overdose, or revive someone who's out. Healing the same person night after night gets risky, and evil doctors are shamed if the town loses.",
+                "The doctor picks each night: heal, give a lethal overdose, or (once per game) revive someone who's out. Healing the same person night after night gets risky, and evil doctors are shamed if the town loses.",
                 "The detective can make one anonymous announcement per game. Games of 13 or more have a second doctor.",
                 "The host picks in the lobby if dead players' roles are shown. `P mafia channel #channel` gives Mafia its own channel, where only living players can talk.",
             ]),

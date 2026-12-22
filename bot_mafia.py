@@ -352,8 +352,9 @@ def maf_secret_embed(t: MafiaTable, uid: int, note: str = "") -> discord.Embed:
         who_, nights = g.streaks.get(uid, (None, 0))
         if who_ is not None and g.is_alive(who_):
             lines.append(f"⚠️ You healed **{t.name(who_)}** {nights} night{'s' if nights != 1 else ''} in a row. Healing them again has a {round(100 * g.heal_risk(uid, who_))}% chance of killing them.")
-        if g.overdosed.get(uid):
-            lines.append(f"☠️ You've overdosed someone on purpose, so reviving overdose victims only works {round(100 * mfa.REVIVE_CHANCE_GUILTY)}% of the time for you.")
+        lines.append("✨ You've used your one revive." if uid in g.revive_used else "✨ You still have your one revive.")
+        if g.overdosed.get(uid) and uid not in g.revive_used:
+            lines.append(f"☠️ You've overdosed someone on purpose, so reviving an overdose victim only works {round(100 * mfa.REVIVE_CHANCE_GUILTY)}% of the time for you.")
     if role == "vigilante":
         lines.append("🔫 You still have your bullet." if g.bullet else "You've used your bullet.")
     if not g.is_alive(uid):
@@ -520,7 +521,7 @@ class MafiaActView(GuardedView):
             if await self._late(interaction):
                 return
             ask = {None: "", "heal": "💉 **Who do you heal?** They can't be killed tonight.", "overdose": "☠️ **Who gets the lethal overdose?**",
-                   "revive": "✨ **Who do you revive?** Dead players have a 💀. You get one try per player in the whole game."}[treatment]
+                   "revive": "✨ **Who do you revive?** Dead players have a 💀. You only get one revive in the whole game."}[treatment]
             await interaction.response.edit_message(embed=maf_secret_embed(self.t, self.uid, ask), view=MafiaActView(self.t, self.uid, treatment))
         return pressed
 
@@ -1000,7 +1001,7 @@ def maf_rules_text() -> str:
     lines += [f"{emoji} **{name}**: {about}" for name, emoji, _s, about in mfa.ROLES.values()]
     risk = ", ".join(f"{round(100 * r)}%" for r in mfa.HEAL_RISK[1:])
     lines += [f"\n**The doctor**\n💉 Healing the same person several nights in a row can kill them: {risk} from the 2nd night on.\n"
-              "✨ Reviving works on anyone who's out, but each doctor gets one try per player. Picking someone who's alive doesn't use it up.\n"
+              "✨ Reviving works on anyone who's out, but each doctor can only do it once per game. Picking someone who's alive doesn't use it up.\n"
               f"☠️ A doctor who overdosed someone on purpose only has a {round(100 * mfa.REVIVE_CHANCE_GUILTY)}% chance to revive overdose victims. If the town loses, they're named and shamed.",
               "\n**The mafia**\nThey don't know each other. From 7 players they can press **Message team** in their role window to talk as \"Mafia 1\", \"Mafia 2\"... "
               "Server admins can't see it. If someone hasn't pressed a button for a while, they get it by DM.",
