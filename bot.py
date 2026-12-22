@@ -2777,7 +2777,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}mafia join`, `{P}mafia leave`: join the lobby, or leave the lobby or game (leaving a game counts as a loss)\n"
             f"`{P}mafia start`: the host starts the game. `{P}mafia end`: the host or a moderator ends it\n"
             "Press **My role & night action** to see your role and act at night. Only you can see it\n"
-            "The mafia talk in secret by sending me DMs, which I pass to their team (from 7 players)\n"
+            "From 7 players the mafia can also press **Message team** there. Only their teammates see it (by DM if they haven't pressed a button lately)\n"
             f"`{P}mafia rules`: how to play, every role and the timers\n"
             f"`{P}mafia stats` (or `{P}mafia stats @user`): wins as town, mafia and jester\n"
             f"`{P}mafia history` (or `{P}mafia history @user`): the last games\n"

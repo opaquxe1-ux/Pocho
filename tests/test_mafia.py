@@ -57,7 +57,7 @@ check(g.quiet_rounds == 2, "quiet rounds counted")
 class Msg:
     def __init__(self, ch, kw): self.ch, self.kw, self.edits = ch, kw, []
     async def edit(self, **kw): self.edits.append(kw)
-DMS = collections.defaultdict(list); CLOSED = set()
+SEEN = collections.defaultdict(list); DMS = collections.defaultdict(list); CLOSED = set()
 class User:
     def __init__(self, uid): self.id = uid
     async def send(self, **kw):
@@ -84,7 +84,11 @@ def message(ch, uid, content):
 class Inter:
     def __init__(self, uid):
         self.user = SimpleNamespace(id=uid, display_name=f"P{uid}"); self.guild_id = 5
-        self.response = SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock())
+        self.response = SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock())
+        self.dead = False; self.followup = SimpleNamespace(send=self.push)
+    async def push(self, **kw):
+        if self.dead: raise discord.NotFound(MagicMock(status=404), "expired")
+        assert kw["ephemeral"] is True; SEEN[self.user.id].append(kw)
     def shown(self):
         c = (self.response.send_message.call_args or self.response.edit_message.call_args); return c.kwargs
 async def press(view, label, uid):
@@ -93,6 +97,12 @@ async def press(view, label, uid):
     i = Inter(uid)
     if await view.interaction_check(i): await b.callback(i)
     return i
+async def talk(view, uid, text, label="Message team"):
+    """Press the talk button and send the text box."""
+    i = await press(view, label, uid)
+    if not i.response.send_modal.called: return i
+    modal = i.response.send_modal.call_args.args[0]; modal.text = SimpleNamespace(value=text); j = Inter(uid); await modal.on_submit(j); return j
+def seen(uid): return [k["embed"].description for k in SEEN[uid]]
 U = [10 ** 17 + i for i in range(1, 16)]
 async def until(fn, what):
     for _ in range(600):
@@ -137,18 +147,24 @@ async def full_game():
     t = await open_game(ch, 7, ["mafia", "mafia", "doctor", "detective", "villager", "villager", "villager"]); g = t.game
     await until(lambda: isinstance(t.view, bot.MafiaRoleView), "night 1")
     night = t.message; check("Night 1" in words(night) and night.kw["content"].count("<@") == 7 and not any(r in words(night) for r in (f"<@{U[0]}> 🔪",)), "night post pings all")
-    check(all("You're mafia" in DMS[u][0] and f"P{U[0]}" in DMS[u][0] for u in U[:2]) and set(DMS) == set(U[:2]), "only the mafia got a DM")
-    check("through DMs" in words(night) and not any(f"P{u}" in words(night) for u in U), "public message names nobody")
-    x = dm(U[0], "kill the doctor"); await bot.maf_dm_message(x); check(DMS[U[1]][-1] == f"💬 **P{U[0]}:** kill the doctor" and x.add_reaction.called and len(DMS[U[0]]) == 1, "message passed to the team")
-    x = dm(U[0], "again"); await bot.maf_dm_message(x); check("Slow down" in x.said[-1], "flood limit")
-    x = dm(U[1], ""); await bot.maf_dm_message(x); check("only pass on text" in x.said[-1], "pictures")
-    n = sum(map(len, DMS.values())); x = dm(U[2], "am I in?"); await bot.maf_dm_message(x); check(sum(map(len, DMS.values())) == n and not x.said, "others are ignored")
+    check(not DMS and "in secret" in words(night) and not any(f"P{u}" in words(night) for u in U), "no DMs at the start, public message names nobody")
     rv = t.view; label = "My role & night action"
-    i = await press(rv, label, U[4]); k = i.shown(); check(k["ephemeral"] and "Villager" in k["embed"].title and "view" not in k, "villager sees no buttons")
+    i = await press(rv, label, U[4]); k = i.shown(); check(k["ephemeral"] and "Villager" in k["embed"].title and "view" not in k and "team" not in k["embed"].description.lower(), "villager sees no buttons")
     i = await press(rv, label, 12345); check("not in this game" in i.shown()["embed"].description, "outsider")
     i = await press(rv, label, U[0]); k = i.shown(); check(k["ephemeral"] and f"<@{U[1]}>" in k["embed"].description and f"P{U[1]}" not in [b.label for b in k["view"].children], "mafia sees team, can't target it")
-    stale = k["view"]; await press(stale, f"P{U[4]}", U[0]); check("picks" in DMS[U[1]][-1] and len(DMS[U[0]]) == 1, "pick sent to the teammate")
-    i = await press(rv, label, U[1]); check(f"P{U[4]}" in i.shown()["embed"].description, "teammate sees the pick"); await press(i.shown()["view"], f"P{U[4]}", U[1])
+    stale = k["view"]; await press(stale, f"P{U[4]}", U[0]); check("picks" in DMS[U[1]][-1] and not DMS[U[0]] and not SEEN[U[1]], "teammate hasn't pressed anything yet: DM")
+    j = await talk(stale, U[0], "kill the farmer"); check("You:** kill the farmer" in seen(U[0])[-1] and "✅" in seen(U[0])[-1] and "kill the farmer" in DMS[U[1]][-1], "talk before they opened: DM")
+    i = await press(rv, label, U[1]); check(f"P{U[4]}" in i.shown()["embed"].description, "teammate sees the pick"); check("kill the farmer" in i.shown()["embed"].description, "missed messages are in the role window")
+    n = len(DMS[U[1]]); # from now on U[1] is reachable in the channel
+    t.last_said.clear(); await talk(stale, U[0], "ok?"); check(len(DMS[U[1]]) == n and seen(U[1])[-1] == f"💬 **P{U[0]}:** ok?", "shown privately in the channel, no DM")
+    reply = SEEN[U[1]][-1]["view"]; await talk(reply, U[1], "yes", "Reply"); check("yes" in seen(U[0])[-1], "reply button")
+    j = await talk(reply, U[1], "yes yes", "Reply"); check("Slow down" in seen(U[1])[-1] and "yes yes" not in " ".join(seen(U[0])), "flood limit")
+    t.live[U[1]][0].dead = True; t.last_said.clear(); await talk(stale, U[0], "still there?"); check("still there?" in DMS[U[1]][-1], "expired press falls back to DM")
+    x = dm(U[1], "yep"); t.last_said.clear(); await bot.maf_dm_message(x); check("yep" in seen(U[0])[-1] and x.add_reaction.called, "answering by DM works")
+    x = dm(U[1], ""); await bot.maf_dm_message(x); check("only pass on text" in x.said[-1], "pictures")
+    n = len(seen(U[0])); x = dm(U[2], "am I in?"); await bot.maf_dm_message(x); check(len(seen(U[0])) == n and not x.said, "others are ignored")
+    check(set(SEEN) | set(DMS) == set(U[:2]), "nobody else ever got a message"); i = await press(rv, label, U[1])
+    await press(i.shown()["view"], f"P{U[4]}", U[1])
     i = await press(rv, label, U[3]); i = await press(i.shown()["view"], f"P{U[0]}", U[3]); k = i.shown(); check("is 🔪 **mafia**!" in k["embed"].description and k["view"] is None, "detective result is private")
     i = await press(rv, label, U[2]); await press(i.shown()["view"], f"P{U[6]}", U[2])
     await until(lambda: g.phase == "day", "day 1"); await until(lambda: "Day 1" in words(t.message), "day post")
@@ -161,12 +177,14 @@ async def full_game():
     check("**5**" in i.shown()["embed"].description, "vote changed, not doubled"); await press(vv, "Skip", U[0])
     await until(lambda: g.round == 2 and isinstance(t.view, bot.MafiaRoleView), "night 2")
     check(f"<@{U[0]}> was voted out" in words(t.message) and not any(x in words(t.message) for x in ("Mafia", "🔪")) and t.message.kw["content"] is None, "verdict shown, pinged only once")
+    i = Inter(U[1]); await bot.maf_show_secret(t, i); check([c.label for c in i.shown()["view"].children][-1] == "Message team", "talk button at night 2")
+    j = await talk(stale, U[0], "psst"); check("can't write" in j.shown()["embed"].description, "dead mafia's old button")
     n = len(DMS[U[1]]); x = dm(U[0], "psst"); await bot.maf_dm_message(x); check("You're out" in x.said[-1] and len(DMS[U[1]]) == n, "dead mafia can't talk")
     x = dm(U[1], "hello?"); await bot.maf_dm_message(x); check("last mafia" in x.said[-1], "nobody left to tell")
     # the second mafia member walks out -> town wins at once
     await bot.handle_prefix(message(ch, U[1], "P mafia leave")); await t.task
     end = words(ch.sent[-1]); check("The town wins" in end and end.count("🏆") == 5 and "🚪 left" in end, "end screen: all of town wins")
-    check(10 not in bot.mafia_tables and "game is over" in DMS[U[0]][-1] and "game is over" not in DMS[U[1]][-1], "cleaned up, chat closed")
+    check(10 not in bot.mafia_tables and t.chat == [] and t.live == {}, "cleaned up, chat wiped")
     s = bot.mafia_stats
     check(s.get(U[4])["wins"] == 1 and s.get(U[0])["mafia"] == [1, 0] and s.get(U[0])["wins"] == 0, "stats, dead townie wins too")
     check(bot.period_stats.board("mafia", "daily", limit=0)[0][1] == 1 and "1 win" in bot.maf_board_text(), "boards")
@@ -174,18 +192,19 @@ async def full_game():
     check(m.MafiaStats(s.path).get(U[4])["wins"] == 1, "saved to disk")
 
 async def other_games():
-    # closed DMs: the game runs, the public text doesn't change, and the person and their team are told in private
+    # closed DMs and nothing pressed: only the sender is told, and the message waits in the role window
     CLOSED.add(U[1]); ch = Channel(11); t = await open_game(ch, 7, ["mafia", "mafia", "doctor", "detective", "villager", "villager", "villager"])
-    await until(lambda: ch.sent and isinstance(t.view, bot.MafiaRoleView), "night"); check("through DMs" in words(t.message) and "closed" not in words(t.message), "closed DMs stay secret")
-    check("can't DM you" in bot.maf_secret_embed(t, U[1]).description and "send me a DM" in bot.maf_secret_embed(t, U[0]).description, "told in private")
-    x = dm(U[0], "hey"); await bot.maf_dm_message(x); check("didn't get that" in x.said[-1] and not x.add_reaction.called, "sender knows")
-    CLOSED.clear(); await bot.maf_dm_message(dm(U[1], "now?")); check(DMS[U[0]][-1].endswith("now?") and U[1] not in t.no_dm, "opened DMs work again")
+    await until(lambda: ch.sent and isinstance(t.view, bot.MafiaRoleView), "night")
+    i = Inter(U[0]); await bot.maf_show_secret(t, i); await talk(i.shown()["view"], U[0], "hey"); check("DMs closed" in seen(U[0])[-1], "sender knows")
+    i = Inter(U[1]); await bot.maf_show_secret(t, i); check("hey" in i.shown()["embed"].description, "waits in the role window")
+    t.last_said.clear(); await bot.maf_say(t, U[0], "now?"); check("now?" in seen(U[1])[-1] and not t.missed, "reachable once they press"); CLOSED.clear()
+    t.game.end_night(); i = Inter(U[0]); await bot.maf_show_secret(t, i); check([c.label for c in i.shown()["view"].children] == ["Message team"], "only the talk button by day")
     before = len(bot.mafia_stats.data["games"])
     e = bot.end_other_games(11); await asyncio.sleep(0.05); check(e == "Mafia" and 11 not in bot.mafia_tables and t.task.done(), "owner end")
     # nobody plays: it stops by itself and doesn't count
     bot.MAFIA_NIGHT = bot.MAFIA_DAY = bot.MAFIA_VOTE = 0.03
     ch = Channel(12); t = await open_game(ch, 5); await t.task; check("only one mafia member" in words(ch.sent[1]), "says why there is no chat")
-    check("Nobody has done anything" in words(ch.sent[-1]) and 12 not in bot.mafia_tables and "through DMs" not in words(ch.sent[1]), "quiet game ends; no thread for one mafia")
+    check("Nobody has done anything" in words(ch.sent[-1]) and 12 not in bot.mafia_tables and "in secret" not in words(ch.sent[1]), "quiet game ends; no thread for one mafia")
     # the channel disappears mid-game
     ch = Channel(13); t = await open_game(ch, 5); ch.fail = True; await t.task; check(13 not in bot.mafia_tables, "lost channel cleans up")
     # banned player is removed
@@ -218,9 +237,9 @@ async def test_mode():
         DMS.clear(); ch = Channel(30 + n); await bot.handle_prefix(message(ch, own, f"P mafia test {n} {role}")); t = bot.mafia_tables[ch.id]
         check(t.game.roles[own] == role and collections.Counter(t.game.roles.values()) == collections.Counter(m.role_list(n)), f"role {role} {n}")
         if role == "mafia":
-            await until(lambda: DMS[own], "intro"); x = dm(own, "hi"); await bot.maf_dm_message(x); check(any("test reply" in d for d in DMS[own]) and x.add_reaction.called, "fake teammate answers")
+            await until(lambda: t.team_chat, "chat"); x = dm(own, "hi"); await bot.maf_dm_message(x); check(any("test reply" in d for d in DMS[own]) and x.add_reaction.called, "fake teammate answers")
         await asyncio.wait_for(t.task, 60)
-        check(bool(DMS[own]) == (role == "mafia"), "only DMed when mafia")
+        check(role == "mafia" or not DMS[own], "only DMed when mafia")
         everything = " ".join(words(x) for x in ch.sent)
         check(not any(f"<@{i}>" in everything for i in range(1, 16)) and "🤖 **Bot 1**" in everything, "fake players shown by name")
         pings = [x.kw["content"] for x in ch.sent if x.kw["content"]]; check(pings == [f"<@{own}>"], pings)
