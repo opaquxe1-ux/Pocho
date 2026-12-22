@@ -1045,7 +1045,7 @@ def maf_history_text(uid: int) -> str:
 
 
 # ---- commands
-MAFIA_WORDS = {"join", "leave", "start", "end", "rules", "top", "lb", "leaderboard", "stats", "history", "test", "channel"}
+MAFIA_WORDS = {"join", "leave", "start", "end", "rules", "top", "lb", "leaderboard", "stats", "history", "test", "testchat", "channel"}
 
 
 async def maf_command(channel, guild_id: int, uid: int, name: str, rest: str, is_mod: bool = False) -> Optional[discord.Embed]:
@@ -1066,6 +1066,8 @@ async def maf_command(channel, guild_id: int, uid: int, name: str, rest: str, is
             period = period_word(words[1]) if len(words) > 1 else None
             text = period_board_text("mafia", period) if period else maf_board_text()
         return info_embeds(text)[0]
+    if word == "testchat":
+        return await maf_test_chat(channel, guild_id, uid, name, words[1:])
     if word == "test":
         return await maf_test(channel, guild_id, uid, name, words[1:])
     if word == "":
@@ -1164,6 +1166,64 @@ async def maf_test(channel, guild_id: int, uid: int, name: str, words: list[str]
     t.task = asyncio.create_task(maf_run(t))
     return maf_embed("🧪 Mafia test game", f"You and {n - 1} fake players. They act and vote at random, days are {MAFIA_TEST_DAY} seconds, "
                      f"and nothing counts in stats. `{PREFIX}mafia end` stops it.")
+
+
+MAFIA_CHAT_TEST_SECONDS = 600
+
+
+async def maf_test_chat(channel, guild_id: int, uid: int, name: str, words: list[str]) -> Optional[discord.Embed]:
+    """`P mafia testchat @user`: the bot owner and one real person as the two mafia, with only the secret chat. No nights, votes or stats."""
+    bad = discord.Color.red()
+    if uid != OWNER_ID:
+        return maf_embed("🔪 Mafia", "hahahahaha loser", bad)
+    other = parse_user(words[0]) if len(words) == 1 else None
+    if other is None:
+        return maf_embed("🔪 Mafia", f"❌ Say who to test with: `{PREFIX}mafia testchat @user`.", bad)
+    error = channel_block(channel.id, "mafia")
+    if other == uid or (bot_client is not None and other == getattr(getattr(bot_client, "user", None), "id", 0)):
+        error = "❌ Pick another person, not yourself or me."
+    elif block_message(other):
+        error = "❌ That person is banned from the bot, so their buttons won't work."
+    for person in (uid, other):
+        busy = maf_in_use(person)
+        if error is None and busy is not None:
+            error = f"❌ <@{person}> is already in a Mafia game in <#{busy.channel_id}>."
+    if error:
+        return maf_embed("🔪 Mafia", error, bad)
+    t = MafiaTable(channel, guild_id, uid, name)
+    t.test, t.room = True, False        # nobody gets muted for this
+    mafia_tables[channel.id] = t        # taken before the first await
+    try:
+        t.names[other] = await maf_member_name(getattr(channel, "guild", None), other)
+        t.players += [other, 1, 2, 3, 4, 5]
+        t.names.update({i: f"Bot {i}" for i in range(1, 6)})
+        t.game = mfa.MafiaGame(t.players)
+        t.game.roles = {u: "mafia" if u in (uid, other) else "villager" for u in t.players}
+        t.game.phase = "day"            # so the role window only has the chat button
+        t.team_chat = True
+        t.ends = int(time.time() + MAFIA_CHAT_TEST_SECONDS)
+        await maf_post(t, [maf_embed("🧪 Mafia chat test", f"<@{uid}> and <@{other}> are the two mafia. This only tests the secret chat.\n\n"
+                                     "1. Both press **My role**, then **Message team**.\n"
+                                     "2. Whatever you write shows up for the other one, right here, and nobody else can see it.\n"
+                                     "3. To test the DM backup, one of you **doesn't** press anything while the other writes. It arrives by DM, and you can answer there.\n\n"
+                                     f"Ends <t:{t.ends}:R>, or with `{PREFIX}mafia end`.")], MafiaRoleView(t, night=False), ping=True)
+    except discord.HTTPException:
+        maf_close(t)
+        raise
+    t.task = asyncio.create_task(maf_run_chat_test(t))
+    return None
+
+
+async def maf_run_chat_test(t: MafiaTable) -> None:
+    try:
+        await maf_wait(t, MAFIA_CHAT_TEST_SECONDS, lambda: len(t.game.mafia()) < 2)
+        maf_close(t)
+        await maf_post(t, [maf_embed("🧪 Mafia chat test", "The test is over.")])
+    except discord.HTTPException:
+        pass
+    finally:
+        maf_close(t)
+        t.team_chat, t.chat, t.live = False, [], {}
 
 
 async def maf_member_name(guild, uid: int) -> str:
