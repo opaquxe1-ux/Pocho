@@ -1,8 +1,10 @@
 """Mafia rules and stats (no Discord code).
 
 Flow: night -> day (talk) -> vote -> night -> ...
-  * Night: the mafia pick someone to kill, the doctor protects someone, the detective checks someone, and the vigilante may
-    fire one shot in the whole game. Everything happens at the same time at dawn.
+  * Night: the mafia pick someone to kill (they don't know each other, so they can hit their own), a doctor heals, overdoses or
+    revives someone, the detective checks someone, and the vigilante may fire one shot in the whole game. It all happens at dawn.
+  * Doctors: healing the same person several nights in a row can kill them by accident. Each doctor has one revive for the
+    whole game. A doctor who overdosed someone on purpose is bad at bringing back overdose victims.
   * Vote: the most votes is voted out. A tie, or at least as many skips, and nobody goes.
 Winning:
   * Town wins when no mafia are left. The mafia win when they are at least half of the living players.
@@ -20,13 +22,16 @@ from typing import Optional
 MIN_PLAYERS, MAX_PLAYERS = 5, 15
 SKIP = 0            # stands for "nobody" in votes, and for "hold fire"
 ROLES = {           # role: (name, emoji, side, what they do)
-    "mafia": ("Mafia", "🔪", "mafia", "Each night, pick someone to kill with your team. Don't get caught."),
-    "doctor": ("Doctor", "💉", "town", "Each night, protect one person (you can pick yourself, but not the same person two nights in a row)."),
-    "detective": ("Detective", "🔍", "town", "Each night, check one person to learn if they are mafia."),
+    "mafia": ("Mafia", "🔪", "mafia", "Each night, pick someone to kill. You don't know who the other mafia are, so be careful: you can hit your own."),
+    "doctor": ("Doctor", "💉", "town", "Each night, do one thing: **heal** someone so they can't be killed, give someone a **lethal overdose**, or (once per game) **revive** someone who's out."),
+    "detective": ("Detective", "🔍", "town", "Each night, check one person to learn if they are mafia. Once per game you can also make an anonymous announcement."),
     "vigilante": ("Vigilante", "🔫", "town", "You have one bullet for the whole game. Shoot someone at night, or hold your fire."),
     "jester": ("Jester", "🃏", "jester", "Get yourself voted out during the day. If they do it, you win alone."),
     "villager": ("Villager", "🧑‍🌾", "town", "No night power. Talk, find the mafia and vote them out."),
 }
+HEAL_RISK = (0.0, 0.25, 0.5, 0.75)      # chance that a heal kills, by how many nights in a row before this one
+REVIVE_CHANCE = 1.0                     # the normal chance
+REVIVE_CHANCE_GUILTY = 0.25             # overdose victims, for a doctor who overdosed someone on purpose
 NIGHT_ROLES = ("mafia", "doctor", "detective", "vigilante")
 
 
@@ -43,7 +48,7 @@ def role_list(n: int) -> list[str]:
     if n >= 10:
         out.append("jester")
     if n >= 13:
-        out.append("vigilante")
+        out += ["vigilante", "doctor"]
     return out + ["villager"] * (n - len(out))
 
 
@@ -61,7 +66,13 @@ class MafiaGame:
         self.picks: dict[int, int] = {}      # tonight's choices: who -> target
         self.votes: dict[int, int] = {}
         self.checks: list[tuple[int, bool]] = []   # the detective's results so far
-        self.last_protected: Optional[int] = None
+        self.treatments: dict[int, str] = {}            # tonight, per doctor: "heal", "overdose" or "revive"
+        self.streaks: dict[int, tuple[int, int]] = {}   # doctor -> (who they keep healing, nights in a row)
+        self.revive_used: set[int] = set()              # doctors who used their one revive
+        self.overdosed: dict[int, list[int]] = {}       # doctor -> people they killed on purpose
+        self.cause: dict[int, str] = {}                 # why someone is out: "killed", "overdose" or "voted"
+        self.announced = False                          # the detective's one announcement
+        self._alias: dict[int, str] = {}
         self.bullet = True
         self.jester_won = False
         self.quiet_rounds = 0                # full rounds in a row where nobody did anything
@@ -76,6 +87,14 @@ class MafiaGame:
     def mafia(self, alive_only: bool = True) -> list[int]:
         return [u for u in (self.alive if alive_only else self.players) if self.roles[u] == "mafia"]
 
+    def alias(self, uid: int) -> str:
+        """What the other mafia know this one as: "Mafia 1", "Mafia 2"... The numbers are dealt at random and never change."""
+        if not self._alias:
+            order = self.mafia(alive_only=False)
+            self.rng.shuffle(order)
+            self._alias = {u: f"Mafia {i}" for i, u in enumerate(order, 1)}
+        return self._alias.get(uid, "Mafia")
+
     # ---- night
     def can_act(self, uid: int) -> bool:
         """Does this person have something to do tonight?"""
@@ -84,20 +103,29 @@ class MafiaGame:
         role = self.roles[uid]
         return role in NIGHT_ROLES and (role != "vigilante" or self.bullet)
 
-    def targets(self, uid: int) -> list[int]:
+    def heal_risk(self, doctor: int, target: int) -> float:
+        """The chance that healing this person tonight kills them."""
+        who, nights = self.streaks.get(doctor, (None, 0))
+        return HEAL_RISK[min(nights, len(HEAL_RISK) - 1)] if who == target else 0.0
+
+    def revive_chance(self, doctor: int, target: int) -> float:
+        guilty = bool(self.overdosed.get(doctor))
+        return REVIVE_CHANCE_GUILTY if guilty and self.cause.get(target) == "overdose" else REVIVE_CHANCE
+
+    def targets(self, uid: int, treatment: str = "heal") -> list[int]:
         if not self.can_act(uid):
             return []
         role = self.roles[uid]
-        if role == "mafia":
-            return [u for u in self.alive if self.roles[u] != "mafia"]
         if role == "doctor":
-            return [u for u in self.alive if u != self.last_protected]
+            if treatment == "revive":       # living people are listed too; picking one costs nothing
+                return [] if uid in self.revive_used else [u for u in self.players if u != uid and u not in self.left]
+            return [u for u in self.alive if treatment == "heal" or u != uid]
         if role == "detective":
             seen = {u for u, _bad in self.checks}
             return [u for u in self.alive if u != uid and (u not in seen or self.picks.get(uid) == u)]
         return [u for u in self.alive if u != uid]
 
-    def pick(self, uid: int, target: int) -> Optional[bool]:
+    def pick(self, uid: int, target: int, treatment: str = "heal") -> Optional[bool]:
         """Record a night choice. For the detective, returns whether the target is mafia."""
         if self.phase != "night":
             raise MafiaError("The night is over.")
@@ -108,8 +136,12 @@ class MafiaGame:
         role = self.roles[uid]
         if role == "detective" and uid in self.picks:
             raise MafiaError("You already checked someone tonight.")
-        if not (role == "vigilante" and target == SKIP) and target not in self.targets(uid):
+        if not (role == "vigilante" and target == SKIP) and target not in self.targets(uid, treatment):
             raise MafiaError("You can't pick that person.")
+        if role == "doctor":
+            if treatment == "revive" and target in self.alive:
+                raise MafiaError("They're still alive, so there's nobody to revive. Your revive isn't used up. Pick again.")
+            self.treatments[uid] = treatment
         self.picks[uid] = target
         self._acted = True
         if role == "detective":
@@ -122,29 +154,63 @@ class MafiaGame:
         return all(u in self.picks or not self.targets(u) for u in self.alive if self.can_act(u))
 
     def end_night(self) -> dict:
-        """Everything happens at once. Returns {"dead": [uids], "saved": bool}. Moves on to the day."""
-        attacked = []
+        """Everything happens at once, then it's day. Returns
+        {"dead": [uids], "saved": bool, "revived": [uids], "failed": [(doctor, target)], "accidents": [(doctor, target)]}."""
         counts: dict[int, int] = {}
         for u in self.mafia():
             if u in self.picks and self.picks[u] in self.alive:
                 counts[self.picks[u]] = counts.get(self.picks[u], 0) + 1
+        hits = set()                                    # knives and bullets
         if counts:
             top = max(counts.values())
-            attacked.append(self.rng.choice([t for t, c in counts.items() if c == top]))
-        protected = None
+            hits.add(self.rng.choice([t for t, c in counts.items() if c == top]))
+        healed, slips, doses, revives = set(), [], [], []
         for u in self.alive:
-            if self.roles[u] == "doctor":
-                protected = self.picks.get(u)
-            if self.roles[u] == "vigilante" and self.picks.get(u, SKIP) != SKIP:
+            role, target = self.roles[u], self.picks.get(u)
+            if role == "vigilante" and target:
                 self.bullet = False
-                attacked.append(self.picks[u])
-        attacked = [u for u in dict.fromkeys(attacked) if u in self.alive]
-        dead = [u for u in attacked if u != protected]
-        self.last_protected = protected
-        self.alive = [u for u in self.alive if u not in dead]
-        self.picks = {}
+                hits.add(target)
+            if role != "doctor":
+                continue
+            what = self.treatments.get(u) if target is not None else None
+            if what == "heal":
+                healed.add(target)
+                if self.rng.random() < self.heal_risk(u, target):
+                    slips.append((u, target))
+                before, nights = self.streaks.get(u, (None, 0))
+                self.streaks[u] = (target, nights + 1 if before == target else 1)
+            else:
+                self.streaks.pop(u, None)
+                if what == "overdose":
+                    doses.append((u, target))
+                elif what == "revive":
+                    revives.append((u, target))
+        alive = set(self.alive)
+        attacked = (hits | {t for _d, t in doses}) & alive
+        accidents = {t for _d, t in slips} & alive
+        dying = (attacked - healed) | accidents
+        for doctor, target in doses:
+            if target in dying:
+                self.overdosed.setdefault(doctor, []).append(target)
+        for u in dying:
+            self.cause[u] = "killed" if u in hits and u not in healed else "overdose"
+        dead = [u for u in self.players if u in dying]
+        revived, failed = [], []
+        for doctor, target in revives:
+            self.revive_used.add(doctor)
+            if target in alive or target in self.left or target in revived:
+                continue
+            if self.rng.random() < self.revive_chance(doctor, target):
+                revived.append(target)
+            else:
+                failed.append((doctor, target))
+        failed = [(d, t) for d, t in failed if t not in revived]
+        for u in revived:
+            self.cause.pop(u, None)
+        self.alive = [u for u in self.players if (u in alive and u not in dying) or u in revived]
+        self.picks, self.treatments = {}, {}
         self.phase = "day"
-        return {"dead": dead, "saved": len(dead) < len(attacked)}
+        return {"dead": dead, "saved": bool((attacked & healed) - dying), "revived": revived, "failed": failed, "accidents": slips}
 
     # ---- day
     def start_vote(self) -> None:
@@ -185,6 +251,7 @@ class MafiaGame:
                 out = leaders[0]
         if out is not None:
             self.alive.remove(out)
+            self.cause[out] = "voted"
             self.jester_won = self.roles[out] == "jester"
         self.quiet_rounds = 0 if self._acted else self.quiet_rounds + 1
         self._acted = False

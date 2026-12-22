@@ -20,21 +20,21 @@ def refused(fn, *a):
 for n in range(5, 16):
     r = m.role_list(n); c = collections.Counter(r)
     check(len(r) == n and c["mafia"] == (1 if n < 7 else 2 if n < 10 else 3 if n < 13 else 4), f"mafia count {n}")
-    check(c["doctor"] == c["detective"] == 1 and c["jester"] == (n >= 10) and c["vigilante"] == (n >= 13), f"specials {n}")
+    check(c["doctor"] == 1 + (n >= 13) and c["detective"] == 1 and c["jester"] == (n >= 10) and c["vigilante"] == (n >= 13), f"specials {n}")
 check(refused(m.role_list, 4) and refused(m.role_list, 16), "size limits")
 
 def table(roles):
     g = m.MafiaGame(list(range(1, len(roles) + 1)), random.Random(1)); g.roles = dict(enumerate(roles, 1)); return g
 MIX = ["mafia", "mafia", "doctor", "detective", "vigilante", "jester", "villager", "villager", "villager"]   # 1..9
 g = table(MIX)
-check(refused(g.pick, 1, 2) and refused(g.pick, 7, 1) and refused(g.pick, 5, 5), "no killing teammates, villagers can't act, no self-shot")
-g.pick(1, 7); g.pick(2, 7); g.pick(3, 7); check(g.pick(4, 1) is True and refused(g.pick, 4, 2), "detective learns once")
+check(refused(g.pick, 1, 1) and 2 in g.targets(1) and refused(g.pick, 7, 1) and refused(g.pick, 5, 5), "mafia can hit teammates but not themselves, villagers can't act, no self-shot")
+g.rng = SimpleNamespace(random=lambda: 0.99, choice=lambda x: x[0], shuffle=lambda x: None); g.pick(1, 7); g.pick(2, 7); g.pick(3, 7); check(g.pick(4, 1) is True and refused(g.pick, 4, 2), "detective learns once")
 check(not g.night_done(), "waits for the vigilante"); g.pick(5, m.SKIP); check(g.night_done(), "all acted")
-res = g.end_night(); check(res == {"dead": [], "saved": True} and g.bullet and g.phase == "day", "doctor saves, bullet kept")
+res = g.end_night(); check(res["dead"] == [] and res["saved"] and g.bullet and g.phase == "day", "doctor saves, bullet kept")
 check(refused(g.vote, 1, 7), "no voting by day")
 g.start_vote(); check(refused(g.vote, 1, 1) and refused(g.vote, 99, 1), "no self vote or strangers")
 g.vote(1, 7); g.vote(2, 8); check(g.end_vote() is None, "tie: nobody")
-check(refused(g.pick, 3, 7), "doctor can't repeat")
+check(g.heal_risk(3, 7) == 0.25, "healing again is risky")
 g.pick(1, 8); g.pick(2, 8); g.pick(5, 9); g.pick(3, 3); g.pick(4, 6); check(g.checks[-1] == (6, False), "jester checks as not mafia")
 res = g.end_night(); check(sorted(res["dead"]) == [8, 9] and not g.bullet and not g.can_act(5), "two deaths, bullet used")
 g.start_vote(); check(refused(g.vote, 8, 1) and refused(g.vote, 1, 8), "dead can't vote or be voted")
@@ -43,6 +43,35 @@ g.vote(4, 1); g.vote(5, 1); check(g.end_vote() is None, "skip wins")
 g.end_night(); g.start_vote()
 for u in (1, 2, 3): g.vote(u, 6)
 check(g.end_vote() == 6 and g.winner() == "jester" and g.winners("jester") == [6], "jester voted out wins alone")
+# --- doctors
+class Dice(random.Random):
+    roll = 0.99
+    def random(self): return self.roll
+def ward(roles):
+    g = table(roles); g.rng = Dice(1); return g
+def night(g, *moves):
+    for mv in moves: g.pick(*mv)
+    r = g.end_night(); g.start_vote(); g.end_vote(); return r
+W = ["mafia", "doctor", "doctor", "detective"] + ["villager"] * 6     # 1..10
+g = ward(W); risks = []
+for _ in range(5): risks.append(g.heal_risk(2, 5)); check(night(g, (2, 5))["dead"] == [], "lucky heals")
+check(risks == [0, .25, .5, .75, .75] and g.heal_risk(3, 5) == 0 and g.heal_risk(2, 6) == 0, f"risk grows per doctor and person {risks}")
+night(g, (2, 6)); check(g.heal_risk(2, 5) == 0, "someone else resets it");
+g = ward(W); night(g, (2, 5)); g.rng.roll = 0.0; r = night(g, (2, 5), (1, 5)); check(r["dead"] == [5] and r["accidents"] == [(2, 5)] and g.cause[5] == "overdose" and not g.overdosed, "accidental overdose isn't on purpose")
+g = ward(W); check(refused(g.pick, 2, 2, "overdose") and not refused(g.pick, 2, 2), "can heal yourself, not overdose yourself")
+r = night(g, (2, 5, "overdose")); check(r["dead"] == [5] and g.overdosed == {2: [5]} and g.cause[5] == "overdose", "lethal overdose")
+check(g.revive_chance(2, 5) == m.REVIVE_CHANCE_GUILTY and g.revive_chance(3, 5) == 1, "guilty doctor is bad at it, the clean one isn't")
+check(refused(g.pick, 3, 6, "revive") and 6 in g.targets(3, "revive") and 3 not in g.targets(3, "revive"), "living people are listed, and refused")
+r = night(g, (2, 5, "revive")); check(r["failed"] == [(2, 5)] and 5 not in g.alive and g.targets(2, "revive") == [] and refused(g.pick, 2, 5, "revive"), "a failed try uses up the one revive")
+r = night(g, (3, 5, "revive"), (1, 6)); check(r["revived"] == [5] and 5 in g.alive and r["dead"] == [6] and g.overdosed == {2: [5]}, "the other doctor manages; guilt stays")
+check(g.targets(3, "revive") == [] and refused(g.pick, 3, 6, "revive"), "one revive per doctor per game")
+g2 = ward(W); night(g2, (2, 5, "overdose"), (1, 6)); check(g2.revive_chance(2, 6) == 1 and night(g2, (2, 6, "revive"))["revived"] == [6], "guilty doctor still revives knife victims")
+r = night(g, (2, 7, "overdose"), (3, 7)); check(r["dead"] == [] and r["saved"] and g.overdosed == {2: [5]}, "another doctor's heal beats an overdose")
+g.leave(8); check(8 not in g.targets(3, "revive"), "people who left can't be revived")
+g = ward(W); g.end_night(); g.start_vote()
+for u in (2, 3, 4): g.vote(u, 9)
+g.end_vote(); check(g.cause[9] == "voted" and night(g, (2, 9, "revive"))["revived"] == [9], "voted-out players can come back")
+g = ward(["mafia", "mafia"] + W[1:]); check(night(g, (1, 2))["dead"] == [2] and {g.alias(1), g.alias(2)} == {"Mafia 1", "Mafia 2"}, "mafia can kill their own")
 g = table(["mafia", "doctor", "detective", "villager", "villager"]); g.end_night(); g.start_vote()
 for u in (2, 3, 4): g.vote(u, 1)
 g.end_vote(); check(g.winner() == "town" and g.winners("town") == [2, 3, 4, 5], "town wins, all of town")
@@ -147,16 +176,17 @@ async def full_game():
     t = await open_game(ch, 7, ["mafia", "mafia", "doctor", "detective", "villager", "villager", "villager"]); g = t.game
     await until(lambda: isinstance(t.view, bot.MafiaRoleView), "night 1")
     night = t.message; check("Night 1" in words(night) and night.kw["content"].count("<@") == 7 and not any(r in words(night) for r in (f"<@{U[0]}> 🔪",)), "night post pings all")
-    check(not DMS and "in secret" in words(night) and not any(f"P{u}" in words(night) for u in U), "no DMs at the start, public message names nobody")
+    check(not DMS and "anonymously" in words(night) and not any(f"P{u}" in words(night) for u in U), "no DMs at the start, public message names nobody")
     rv = t.view; label = "My role & night action"
     i = await press(rv, label, U[4]); k = i.shown(); check(k["ephemeral"] and "Villager" in k["embed"].title and "view" not in k and "team" not in k["embed"].description.lower(), "villager sees no buttons")
     i = await press(rv, label, 12345); check("not in this game" in i.shown()["embed"].description, "outsider")
-    i = await press(rv, label, U[0]); k = i.shown(); check(k["ephemeral"] and f"<@{U[1]}>" in k["embed"].description and f"P{U[1]}" not in [b.label for b in k["view"].children], "mafia sees team, can't target it")
+    i = await press(rv, label, U[0]); k = i.shown(); check(k["ephemeral"] and str(U[1]) not in k["embed"].description and "nobody knows" in k["embed"].description.lower() and f"P{U[1]}" in [b.label for b in k["view"].children], "mafia doesn't know the others, and can hit them")
+    A, B = g.alias(U[0]), g.alias(U[1])
     stale = k["view"]; await press(stale, f"P{U[4]}", U[0]); check("picks" in DMS[U[1]][-1] and not DMS[U[0]] and not SEEN[U[1]], "teammate hasn't pressed anything yet: DM")
     j = await talk(stale, U[0], "kill the farmer"); check("You:** kill the farmer" in seen(U[0])[-1] and "✅" in seen(U[0])[-1] and "kill the farmer" in DMS[U[1]][-1], "talk before they opened: DM")
     i = await press(rv, label, U[1]); check(f"P{U[4]}" in i.shown()["embed"].description, "teammate sees the pick"); check("kill the farmer" in i.shown()["embed"].description, "missed messages are in the role window")
     n = len(DMS[U[1]]); # from now on U[1] is reachable in the channel
-    t.last_said.clear(); await talk(stale, U[0], "ok?"); check(len(DMS[U[1]]) == n and seen(U[1])[-1] == f"💬 **P{U[0]}:** ok?", "shown privately in the channel, no DM")
+    t.last_said.clear(); await talk(stale, U[0], "ok?"); check(len(DMS[U[1]]) == n and seen(U[1])[-1] == f"💬 **{A}:** ok?", "shown privately in the channel, no DM")
     reply = SEEN[U[1]][-1]["view"]; await talk(reply, U[1], "yes", "Reply"); check("yes" in seen(U[0])[-1], "reply button")
     j = await talk(reply, U[1], "yes yes", "Reply"); check("Slow down" in seen(U[1])[-1] and "yes yes" not in " ".join(seen(U[0])), "flood limit")
     t.live[U[1]][0].dead = True; t.last_said.clear(); await talk(stale, U[0], "still there?"); check("still there?" in DMS[U[1]][-1], "expired press falls back to DM")
@@ -165,10 +195,16 @@ async def full_game():
     n = len(seen(U[0])); x = dm(U[2], "am I in?"); await bot.maf_dm_message(x); check(len(seen(U[0])) == n and not x.said, "others are ignored")
     check(set(SEEN) | set(DMS) == set(U[:2]), "nobody else ever got a message"); i = await press(rv, label, U[1])
     await press(i.shown()["view"], f"P{U[4]}", U[1])
-    i = await press(rv, label, U[3]); i = await press(i.shown()["view"], f"P{U[0]}", U[3]); k = i.shown(); check("is 🔪 **mafia**!" in k["embed"].description and k["view"] is None, "detective result is private")
-    i = await press(rv, label, U[2]); await press(i.shown()["view"], f"P{U[6]}", U[2])
+    i = await press(rv, label, U[3]); i = await press(i.shown()["view"], f"P{U[0]}", U[3]); k = i.shown(); check("is 🔪 **mafia**!" in k["embed"].description and [b.label for b in k["view"].children] == ["Announce (once per game)"], "detective result is private")
+    everything = " ".join(seen(U[0]) + seen(U[1]) + DMS[U[0]] + DMS[U[1]]); check(f"P{U[0]}" not in everything and f"P{U[1]}" not in everything and str(U[0]) not in everything, "the chat never names a mafia member")
+    i = await press(rv, label, U[2]); check([b.label for b in i.shown()["view"].children] == ["Heal", "Lethal overdose", "Revive"], "doctor's choices")
+    i = await press(i.shown()["view"], "Revive", U[2]); i = await press(i.shown()["view"], f"P{U[5]}", U[2]); check("still alive" in i.shown()["embed"].description and U[2] not in g.picks, "reviving the living is free")
+    i = await press(i.shown()["view"], "Back", U[2]); i = await press(i.shown()["view"], "Heal", U[2]); await press(i.shown()["view"], f"P{U[6]}", U[2]); check(g.treatments[U[2]] == "heal", "healing")
     await until(lambda: g.phase == "day", "day 1"); await until(lambda: "Day 1" in words(t.message), "day post")
     check(f"<@{U[4]}> was found dead" in words(t.message) and "Villager" not in words(t.message) and night.edits[-1] == {"view": None}, "death announced, night buttons removed")
+    i = Inter(U[3]); await bot.maf_show_secret(t, i); av = i.shown()["view"]; b = av.children[0]; j = Inter(U[3]); await b.callback(j); modal = j.response.send_modal.call_args.args[0]
+    modal.text = SimpleNamespace(value="P1 is lying"); n = len(ch.sent); await modal.on_submit(Inter(U[3])); check(len(ch.sent) == n + 1 and "P1 is lying" in words(ch.sent[-1]) and str(U[3]) not in words(ch.sent[-1]), "announcement has no name")
+    j = Inter(U[3]); await b.callback(j); check(not j.response.send_modal.called and await bot.maf_announce(t, U[3], "again") and await bot.maf_announce(t, U[4], "me too"), "only once, only the detective")
     i = await press(stale, f"P{U[5]}", U[0]); check("Too late" in i.shown()["embed"].title and g.picks == {}, "stale night button")
     await until(lambda: isinstance(t.view, bot.MafiaVoteView), "vote 1"); vv = t.view
     i = await press(vv, f"P{U[0]}", U[4]); check("you're out" in i.shown()["embed"].description.lower(), "dead can't vote")
@@ -180,7 +216,7 @@ async def full_game():
     i = Inter(U[1]); await bot.maf_show_secret(t, i); check([c.label for c in i.shown()["view"].children][-1] == "Message team", "talk button at night 2")
     j = await talk(stale, U[0], "psst"); check("can't write" in j.shown()["embed"].description, "dead mafia's old button")
     n = len(DMS[U[1]]); x = dm(U[0], "psst"); await bot.maf_dm_message(x); check("You're out" in x.said[-1] and len(DMS[U[1]]) == n, "dead mafia can't talk")
-    x = dm(U[1], "hello?"); await bot.maf_dm_message(x); check("last mafia" in x.said[-1], "nobody left to tell")
+    t.last_said.clear(); x = dm(U[1], "hello?"); await bot.maf_dm_message(x); check(x.add_reaction.called and not x.said, "isn't told that the others are out")
     # the second mafia member walks out -> town wins at once
     await bot.handle_prefix(message(ch, U[1], "P mafia leave")); await t.task
     end = words(ch.sent[-1]); check("The town wins" in end and end.count("🏆") == 5 and "🚪 left" in end, "end screen: all of town wins")
@@ -204,7 +240,7 @@ async def other_games():
     # nobody plays: it stops by itself and doesn't count
     bot.MAFIA_NIGHT = bot.MAFIA_DAY = bot.MAFIA_VOTE = 0.03
     ch = Channel(12); t = await open_game(ch, 5); await t.task; check("only one mafia member" in words(ch.sent[1]), "says why there is no chat")
-    check("Nobody has done anything" in words(ch.sent[-1]) and 12 not in bot.mafia_tables and "in secret" not in words(ch.sent[1]), "quiet game ends; no thread for one mafia")
+    check("Nobody has done anything" in words(ch.sent[-1]) and 12 not in bot.mafia_tables and "anonymously" not in words(ch.sent[1]), "quiet game ends; no thread for one mafia")
     # the channel disappears mid-game
     ch = Channel(13); t = await open_game(ch, 5); ch.fail = True; await t.task; check(13 not in bot.mafia_tables, "lost channel cleans up")
     # banned player is removed
@@ -224,6 +260,31 @@ async def slash():
     await bot.mafia_slash.callback(i, None, None); check(20 in bot.mafia_tables and i.followup.send.called, "/mafia opens a lobby")
     await bot.mafia_slash.callback(i, "end", None); check(20 not in bot.mafia_tables, "/mafia end")
     await bot.mafia_slash.callback(i, "stats", SimpleNamespace(id=U[4])); check(str(U[4]) in i.followup.send.call_args.kwargs["embed"].description, "/mafia stats user")
+
+async def doctor_game():
+    """Overdose, revive, shame and the reveal switch, through the real loop."""
+    bot.MAFIA_NIGHT = bot.MAFIA_VOTE = 5; bot.MAFIA_DAY = 0.05; bot.MAFIA_MIN_NIGHT = 0.01; bot.MAFIA_TICK = 0.005
+    ch = Channel(40); await bot.handle_prefix(message(ch, U[0], "P mafia")); t = bot.mafia_tables[40]; lab = "Dead players' roles: show/hide"
+    check("hidden until the end" in words(ch.sent[-1]), "hidden by default"); bot.maf_join(t, U[1], "x")
+    i = await press(t.view, lab, U[1]); check("Only the host" in i.shown()["embed"].description and not t.reveal, "host only")
+    i = await press(t.view, lab, U[0]); check("shown right away" in i.shown()["embed"].description and t.reveal, "switched on")
+    for u in U[2:7]: bot.maf_join(t, u, f"P{u}")
+    bot.maf_begin(t, U[0]); t.game.roles = dict(zip(U, ["doctor", "mafia", "mafia", "detective", "villager", "villager", "villager"])); g = t.game
+    async def night(*moves):
+        await until(lambda: g.phase == "night" and isinstance(t.view, bot.MafiaRoleView) and "Night" in words(t.message), "night")
+        for mv in moves: g.pick(*mv)
+        r = g.round; await until(lambda: g.phase == "day" or g.round > r or t.closed, "dawn"); await until(lambda: t.closed or "Day" in words(t.message), "day post"); return words(t.message)
+    async def vote(who=None):
+        await until(lambda: isinstance(t.view, bot.MafiaVoteView), "vote")
+        for u in g.alive[:]: g.vote(u, who if who and u != who else m.SKIP)
+    tx = await night((U[0], U[4], "overdose"), (U[1], U[4]), (U[2], U[4]), (U[3], U[1]))
+    check(f"<@{U[4]}> was found dead" in tx and "They were 🧑‍🌾 **Villager**" in tx and g.overdosed == {U[0]: [U[4]]}, "role shown when switched on")
+    check("overdosed" in t.doctor_notes[U[0]] and "overdosed" in bot.maf_secret_embed(t, U[0]).description, "doctor hears how it went"); await vote()
+    tx = await night((U[0], U[4], "revive"), (U[1], U[5]), (U[2], U[5]), (U[3], U[2])); check(f"<@{U[4]}> was **revived**" in tx and U[4] in g.alive and U[5] not in g.alive, "revived in the morning"); await vote(U[6])
+    await night((U[0], U[0]), (U[1], U[3]), (U[2], U[3]), (U[3], U[4])); await until(lambda: t.closed or isinstance(t.view, bot.MafiaVoteView), "x")
+    if not t.closed: await vote(U[4])
+    await t.task; end = words(ch.sent[-1]); check("The mafia wins" in end and "Shame" in end and f"<@{U[0]}> gave <@{U[4]}> a **lethal overdose**" in end, "shamed, even though the victim came back")
+    check(bot.maf_shame_embed(t, "town") is None, "no shame when the town wins")
 
 async def test_mode():
     ch = Channel(30); await bot.handle_prefix(message(ch, U[0], "P mafia test")); check("loser" in words(ch.sent[-1]) and 30 not in bot.mafia_tables, "owner only")
@@ -291,6 +352,8 @@ async def rooms():
     http.refuse_big = True; await until(lambda: isinstance(t.view, bot.MafiaVoteView), "vote")
     for u in g.alive[:]: g.vote(u, U[4] if u != U[4] else U[5])
     await until(lambda: g.round == 2 and U[4] in ch.own, "voted out"); d = discord.Permissions(ch.own[U[4]][1]); check(d.send_messages and not d.add_reactions, "falls back to a plain mute"); http.refuse_big = False
+    g.pick(U[1], U[3], "revive"); g.pick(U[0], U[1]); g.pick(U[2], U[5]); await until(lambda: U[3] in g.alive and ch.own.get(U[3]) == (view, 0), "revived player can talk again")
+    check(U[3] not in bot.mafia_rooms.muted(70) and U[4] in bot.mafia_rooms.muted(70) and not await bot.maf_hush(room_msg(ch, U[3], "I'm back")), "only the revived one is unmuted")
     await say(ch, U[2], "P mafia leave"); check(U[2] in ch.own or t.closed, "leaver muted")
     await say(ch, 900, "P mafia end"); await until(lambda: t.task.done(), "ended")
     check(ch.own == {U[3]: (view, 0)} and bot.mafia_rooms.muted(70) == {}, f"everyone back to normal {ch.own}")
@@ -301,7 +364,7 @@ async def rooms():
     bot.bot_client = None
 
 async def main():
-    await lobby_tests(); await full_game(); await other_games(); await slash(); await test_mode(); await rooms()
+    await lobby_tests(); await full_game(); await other_games(); await slash(); await doctor_game(); await test_mode(); await rooms()
 asyncio.run(main())
 
 bot.flags.set("noprefix", True)
