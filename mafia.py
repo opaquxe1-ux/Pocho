@@ -277,3 +277,58 @@ class MafiaStats:
 
     def for_user(self, uid: int, limit: int = 10) -> list[dict]:
         return [g for g in reversed(self.data["games"]) if str(int(uid)) in g["roles"]][:limit]
+
+
+class MafiaRooms:
+    """Each server's Mafia channel, and who is muted there right now (so a restart can undo it).
+
+    data = {"channels": {guild id: channel id}, "muted": {channel id: {uid: [allow, deny] or None}}}
+    The saved pair is the person's own channel permissions from before; None means they had none.
+    """
+
+    def __init__(self, path: str):
+        self.path = path
+        self.data: dict = {"channels": {}, "muted": {}}
+        try:
+            with open(path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                for key in self.data:
+                    if isinstance(loaded.get(key), dict):
+                        self.data[key] = loaded[key]
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as err:
+            print(f"Couldn't read {path}: {err}. Starting empty.")
+
+    _save = MafiaStats._save
+
+    def channel(self, gid: int) -> Optional[int]:
+        return self.data["channels"].get(str(gid))
+
+    def set_channel(self, gid: int, cid: Optional[int]) -> None:
+        if cid is None:
+            self.data["channels"].pop(str(gid), None)
+        else:
+            self.data["channels"][str(gid)] = int(cid)
+        self._save()
+
+    def remember(self, cid: int, uid: int, pair: Optional[list]) -> None:
+        """Keep the first saved permissions, so muting twice can't overwrite the real ones."""
+        people = self.data["muted"].setdefault(str(cid), {})
+        if str(uid) not in people:
+            people[str(uid)] = pair
+            self._save()
+
+    def forget(self, cid: int, uid: int) -> None:
+        people = self.data["muted"].get(str(cid), {})
+        if people.pop(str(uid), 0) != 0:
+            if not people:
+                del self.data["muted"][str(cid)]
+            self._save()
+
+    def muted(self, cid: int) -> dict[int, Optional[list]]:
+        return {int(u): p for u, p in self.data["muted"].get(str(cid), {}).items()}
+
+    def muted_channels(self) -> list[int]:
+        return [int(c) for c in self.data["muted"]]
