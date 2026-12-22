@@ -46,6 +46,7 @@ class MafiaTable:
         self.view = None
         self.team_chat = False          # the mafia can talk in secret (only with two or more of them)
         self.missed: set[int] = set()   # mafia members the last message couldn't reach; never said in public, since it would give them away
+        self.how: dict[int, str] = {}   # how each mafia member wants team messages: "channel" (when missing), "dm" or "both"
         self.last_said: dict[int, float] = {}
         self.chat: list[str] = []       # the last few team messages, only in memory
         self.live: dict[int, tuple] = {}   # uid -> (their last button press, when): the way to show them something in private
@@ -413,6 +414,33 @@ class MafiaTalkModal(discord.ui.Modal, title="Message your team"):
                                         view=MafiaTalkView(self.t), ephemeral=True)
 
 
+MAFIA_HOW = {"channel": "in the channel", "dm": "in my DMs", "both": "both"}
+
+
+class MafiaHowButton(discord.ui.Button):
+    """Each mafia member picks where the team's messages reach them: channel -> DMs -> both -> channel."""
+
+    def __init__(self, t: MafiaTable, uid: int):
+        super().__init__(label=f"Get messages: {MAFIA_HOW[t.how.get(uid, 'channel')]}", emoji="📬", style=discord.ButtonStyle.secondary)
+        self.t = t
+
+    async def callback(self, interaction: discord.Interaction):
+        t, uid = self.t, interaction.user.id
+        if not maf_can_talk(t, uid):
+            return await interaction.response.edit_message(embed=maf_embed("💬 Team chat", "You're not in the team chat any more."), view=None)
+        steps = list(MAFIA_HOW)
+        new = steps[(steps.index(t.how.get(uid, "channel")) + 1) % len(steps)]
+        t.how[uid] = new
+        note = {"channel": "📬 Team messages now show up **here in the channel**.", "dm": "📬 Team messages now come to **your DMs**. You can write to the team there too.",
+                "both": "📬 Team messages now show up **here and in your DMs**."}[new]
+        await interaction.response.edit_message(embed=maf_secret_embed(t, uid, note), view=maf_act_view(t, uid))
+        t.live[uid] = (interaction, time.monotonic())
+        if new == "dm" and not await maf_send_dm(t, uid, f"📬 You'll get your team's messages here. Write to me here and I'll pass it on. You're **{t.game.alias(uid)}**."):
+            t.how[uid] = "channel"
+            await interaction.edit_original_response(embed=maf_secret_embed(t, uid, "❌ I can't DM you, so messages stay in the channel. Turn on **Direct Messages** in this server's privacy settings, then try again."),
+                                                     view=maf_act_view(t, uid))
+
+
 def maf_can_announce(t: MafiaTable, uid: int) -> bool:
     return not t.closed and t.game.role(uid) == "detective" and t.game.is_alive(uid) and not t.game.announced
 
@@ -457,7 +485,7 @@ class MafiaAnnounceModal(discord.ui.Modal, title="Anonymous announcement"):
 
 
 def maf_extra_buttons(t: MafiaTable, uid: int) -> list:
-    return ([MafiaTalkButton(t)] if maf_can_talk(t, uid) else []) + ([MafiaAnnounceButton(t)] if maf_can_announce(t, uid) else [])
+    return ([MafiaTalkButton(t), MafiaHowButton(t, uid)] if maf_can_talk(t, uid) else []) + ([MafiaAnnounceButton(t)] if maf_can_announce(t, uid) else [])
 
 
 class MafiaExtraView(GuardedView):
@@ -768,28 +796,42 @@ async def maf_wait(t: MafiaTable, seconds: float, done=None, at_least: float = 0
 
 
 # ---- the mafia's secret chat (message texts are never logged or saved)
-async def maf_reach(t: MafiaTable, uid: int, text: str) -> bool:
-    """Show something to one mafia member: privately in the channel if they pressed a button lately, else by DM."""
-    if maf_is_fake(uid):
-        return False
-    embed = maf_embed("", text, discord.Color.dark_red())
+async def maf_show_live(t: MafiaTable, uid: int, text: str) -> bool:
+    """Show something privately in the channel. Only works for someone who pressed a button in the last 14 minutes."""
     press, when = t.live.get(uid, (None, 0.0))
-    if press is not None and time.monotonic() - when < MAFIA_LIVE_SECONDS:
-        kwargs = {"view": MafiaTalkView(t, "Reply")} if maf_can_talk(t, uid) else {}
-        try:
-            await press.followup.send(embed=embed, ephemeral=True, **kwargs)
-            t.missed.discard(uid)
-            return True
-        except discord.HTTPException:
-            t.live.pop(uid, None)
+    if press is None or time.monotonic() - when >= MAFIA_LIVE_SECONDS:
+        return False
+    kwargs = {"view": MafiaTalkView(t, "Reply")} if maf_can_talk(t, uid) else {}
+    try:
+        await press.followup.send(embed=maf_embed("", text, discord.Color.dark_red()), ephemeral=True, **kwargs)
+        return True
+    except discord.HTTPException:
+        t.live.pop(uid, None)
+        return False
+
+
+async def maf_send_dm(t: MafiaTable, uid: int, text: str) -> bool:
     try:
         user = bot_client.get_user(uid) or await bot_client.fetch_user(uid)
         await user.send(embed=maf_embed("", f"{text}\n\n-# Mafia in <#{t.channel_id}>. You can answer here.", discord.Color.dark_red()), allowed_mentions=NO_PINGS)
+        return True
     except (discord.HTTPException, AttributeError):
-        t.missed.add(uid)
         return False
-    t.missed.discard(uid)
-    return True
+
+
+async def maf_reach(t: MafiaTable, uid: int, text: str) -> bool:
+    """Get something to one mafia member the way they picked: in the channel, by DM, or both. The other way is the backup."""
+    if maf_is_fake(uid):
+        return False
+    how = t.how.get(uid, "channel")
+    if how == "both":
+        ok = any(await asyncio.gather(maf_show_live(t, uid, text), maf_send_dm(t, uid, text)))
+    elif how == "dm":
+        ok = await maf_send_dm(t, uid, text) or await maf_show_live(t, uid, text)
+    else:
+        ok = await maf_show_live(t, uid, text) or await maf_send_dm(t, uid, text)
+    (t.missed.discard if ok else t.missed.add)(uid)
+    return ok
 
 
 async def maf_tell_team(t: MafiaTable, sender: int, text: str) -> int:
@@ -1004,7 +1046,7 @@ def maf_rules_text() -> str:
               "✨ Reviving works on anyone who's out, but each doctor can only do it once per game. Picking someone who's alive doesn't use it up.\n"
               f"☠️ A doctor who overdosed someone on purpose only has a {round(100 * mfa.REVIVE_CHANCE_GUILTY)}% chance to revive overdose victims. If the town loses, they're named and shamed.",
               "\n**The mafia**\nThey don't know each other. From 7 players they can press **Message team** in their role window to talk as \"Mafia 1\", \"Mafia 2\"... "
-              "Server admins can't see it. If someone hasn't pressed a button for a while, they get it by DM.",
+              "Server admins can't see it. Each of them picks with **Get messages** if they want the messages in the channel, by DM or both, and they can write either way.",
               "\nThe host picks in the lobby if dead players' roles are shown or stay hidden.",
               "\n**Winning**", "Town wins when every mafia member is out. The mafia win when they're at least half of who's left. The jester wins by being voted out, and that ends the game.",
               "\n**Who's in the game**"]
@@ -1205,7 +1247,7 @@ async def maf_test_chat(channel, guild_id: int, uid: int, name: str, words: list
         await maf_post(t, [maf_embed("🧪 Mafia chat test", f"<@{uid}> and <@{other}> are the two mafia. This only tests the secret chat.\n\n"
                                      "1. Both press **My role**, then **Message team**.\n"
                                      "2. Whatever you write shows up for the other one, right here, and nobody else can see it.\n"
-                                     "3. To test the DM backup, one of you **doesn't** press anything while the other writes. It arrives by DM, and you can answer there.\n\n"
+                                     "3. To use DMs, press **Get messages** in your role window until it says what you want. You can also just write to me in DMs at any time.\n\n"
                                      f"Ends <t:{t.ends}:R>, or with `{PREFIX}mafia end`.")], MafiaRoleView(t, night=False), ping=True)
     except discord.HTTPException:
         maf_close(t)

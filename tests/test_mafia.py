@@ -113,7 +113,7 @@ def message(ch, uid, content):
 class Inter:
     def __init__(self, uid):
         self.user = SimpleNamespace(id=uid, display_name=f"P{uid}"); self.guild_id = 5
-        self.response = SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock())
+        self.response = SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()); self.edit_original_response = AsyncMock()
         self.dead = False; self.followup = SimpleNamespace(send=self.push)
     async def push(self, **kw):
         if self.dead: raise discord.NotFound(MagicMock(status=404), "expired")
@@ -213,7 +213,7 @@ async def full_game():
     check("**5**" in i.shown()["embed"].description, "vote changed, not doubled"); await press(vv, "Skip", U[0])
     await until(lambda: g.round == 2 and isinstance(t.view, bot.MafiaRoleView), "night 2")
     check(f"<@{U[0]}> was voted out" in words(t.message) and not any(x in words(t.message) for x in ("Mafia", "🔪")) and t.message.kw["content"] is None, "verdict shown, pinged only once")
-    i = Inter(U[1]); await bot.maf_show_secret(t, i); check([c.label for c in i.shown()["view"].children][-1] == "Message team", "talk button at night 2")
+    i = Inter(U[1]); await bot.maf_show_secret(t, i); check([c.label for c in i.shown()["view"].children][-2] == "Message team", "talk button at night 2")
     j = await talk(stale, U[0], "psst"); check("can't write" in j.shown()["embed"].description, "dead mafia's old button")
     n = len(DMS[U[1]]); x = dm(U[0], "psst"); await bot.maf_dm_message(x); check("You're out" in x.said[-1] and len(DMS[U[1]]) == n, "dead mafia can't talk")
     t.last_said.clear(); x = dm(U[1], "hello?"); await bot.maf_dm_message(x); check(x.add_reaction.called and not x.said, "isn't told that the others are out")
@@ -234,7 +234,7 @@ async def other_games():
     i = Inter(U[0]); await bot.maf_show_secret(t, i); await talk(i.shown()["view"], U[0], "hey"); check("DMs closed" in seen(U[0])[-1], "sender knows")
     i = Inter(U[1]); await bot.maf_show_secret(t, i); check("hey" in i.shown()["embed"].description, "waits in the role window")
     t.last_said.clear(); await bot.maf_say(t, U[0], "now?"); check("now?" in seen(U[1])[-1] and not t.missed, "reachable once they press"); CLOSED.clear()
-    t.game.end_night(); i = Inter(U[0]); await bot.maf_show_secret(t, i); check([c.label for c in i.shown()["view"].children] == ["Message team"], "only the talk button by day")
+    t.game.end_night(); i = Inter(U[0]); await bot.maf_show_secret(t, i); check([c.label for c in i.shown()["view"].children] == ["Message team", "Get messages: in the channel"], "only the talk buttons by day")
     before = len(bot.mafia_stats.data["games"])
     e = bot.end_other_games(11); await asyncio.sleep(0.05); check(e == "Mafia" and 11 not in bot.mafia_tables and t.task.done(), "owner end")
     # nobody plays: it stops by itself and doesn't count
@@ -319,11 +319,20 @@ async def chat_test():
     before = len(bot.mafia_stats.data["games"])
     await bot.handle_prefix(message(ch, own, f"P mafia testchat <@{U[1]}>")); t = bot.mafia_tables[50]
     check(ch.sent[-1].kw["content"] == f"<@{own}> <@{U[1]}>" and not t.room, "both pinged, nobody muted")
-    i = await press(t.view, lab, own); check([b.label for b in i.shown()["view"].children] == ["Message team"], "only the chat button")
+    i = await press(t.view, lab, own); check([b.label for b in i.shown()["view"].children] == ["Message team", "Get messages: in the channel"], "only the chat buttons")
     await talk(i.shown()["view"], own, "hello"); check("hello" in DMS[U[1]][-1] and not seen(U[1]), "not pressed yet: DM")
     await bot.maf_dm_message(dm(U[1], "from my DMs")); check("from my DMs" in seen(own)[-1], "answer from DMs")
     k = await press(t.view, lab, U[1]); t.last_said.clear(); await talk(i.shown()["view"], own, "now here"); check("now here" in seen(U[1])[-1], "pressed: in the channel")
     t.last_said.clear(); await talk(k.shown()["view"], U[1], "same"); check("same" in seen(own)[-1], "and back")
+    # each player picks how messages reach them
+    win = (await press(t.view, lab, U[1])).shown()["view"]; GM = "Get messages: "
+    async def write(text): t.last_said.clear(); a, b = len(seen(U[1])), len(DMS[U[1]]); await bot.maf_say(t, own, text); return len(seen(U[1])) - a, len(DMS[U[1]]) - b
+    check(await write("a") == (1, 0), "channel by default")
+    k = await press(win, GM + "in the channel", U[1]); check("You'll get your team's messages here" in DMS[U[1]][-1] and await write("b") == (0, 1), "DMs only")
+    k = await press(k.shown()["view"], GM + "in my DMs", U[1]); check(await write("c") == (1, 1), "both")
+    k = await press(k.shown()["view"], GM + "both", U[1]); check(await write("d") == (1, 0), "back to the channel")
+    CLOSED.add(U[1]); k = await press(k.shown()["view"], GM + "in the channel", U[1]); check("can't DM you" in k.edit_original_response.call_args.kwargs["embed"].description and t.how[U[1]] == "channel", "closed DMs: stays in the channel")
+    t.how[U[1]] = "dm"; check(await write("e") == (1, 0) and not t.missed, "DM fails later: channel is the backup"); CLOSED.clear(); check(own not in t.how, "the other player's choice is untouched")
     i = await press(t.view, lab, U[2]); check("not in this game" in i.shown()["embed"].description, "nobody else")
     await bot.handle_prefix(message(ch, own, "P mafia end")); await asyncio.sleep(0.02); check(50 not in bot.mafia_tables and t.task.done() and len(bot.mafia_stats.data["games"]) == before, "ends, no stats")
     old = bot.MAFIA_CHAT_TEST_SECONDS; bot.MAFIA_CHAT_TEST_SECONDS = 0.02; await bot.handle_prefix(message(ch, own, f"P mafia testchat <@{U[1]}>")); await bot.mafia_tables[50].task
