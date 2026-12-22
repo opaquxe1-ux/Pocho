@@ -2895,6 +2895,7 @@ OWNER_HELP = (
     f"`{PREFIX}resetstats @user`: wipe their stats in this server\n"
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}tagrole add @role key [support] Label`: give a role a tag (add `support` to show it only in the support server). `{PREFIX}tagrole remove key`, `{PREFIX}tagrole list`. Emoji slot: `pocho_tag_<key>`\n"
+    f"`{PREFIX}mafia test [players] [role]`: a practice Mafia game alone against fake players, like `{PREFIX}mafia test 10 jester`. Doesn't count in stats\n"
     f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`, `pocho_tester`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
@@ -3707,6 +3708,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "tag me" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
+    if command == "mafia" and rest.lower().split()[:1] == ["test"]:
+        return (command, rest) if maf_test_args(rest.split()[1:]) is not None else None
     if command == "mafia" and rest and not (rest.lower().split()[0] in MAFIA_WORDS and len(rest.split()) <= 2
                                              and (len(rest.split()) == 1 or USER_TOKEN.fullmatch(rest.split()[1]) or period_word(rest.split()[1]))):
         return None   # "mafia is fun" is just chat
