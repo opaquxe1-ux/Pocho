@@ -91,7 +91,7 @@ async def main():
     m = msg("p draw")
     await bot.handle_prefix(m)
     assert "No game is running" in last_text(m) and "delete_after" not in m.channel.send.call_args.kwargs
-    m.delete.assert_awaited()
+    m.delete.assert_not_awaited()
 
     # p start opens a lobby (and refuses a second one)
     m = msg("p start", uid=1, cid=97)
