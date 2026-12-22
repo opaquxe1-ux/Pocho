@@ -3681,11 +3681,7 @@ async def handle_prefix(message: discord.Message) -> bool:
     elif command not in PREFIX_COMMANDS and command not in EMOJI_COMMANDS:
         return False
 
-    if command not in EMOJI_COMMANDS | {"delemoji"}:  # emoji commands delete it themselves
-        try:  # keep the channel tidy (needs Manage Messages; fine if it fails)
-            await message.delete()
-        except discord.HTTPException:
-            pass
+    # Command messages stay in the channel (they used to be deleted).
 
     cid = message.channel.id
 

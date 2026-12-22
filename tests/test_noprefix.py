@@ -45,7 +45,7 @@ async def main():
     m = msg("addelo <@9> -100"); assert await bot.handle_prefix(m) is True and bot.ratings.elo(9) == 400
     m = msg("ban <@9> 10m"); assert await bot.handle_prefix(m) is True and bot.blocklist.is_banned(9) if hasattr(bot.blocklist, "is_banned") else True
     m = msg("unban <@9>"); assert await bot.handle_prefix(m) is True
-    m.delete.assert_awaited()                                                   # the typed command is still tidied away
+    m.delete.assert_not_awaited()                                               # command messages are kept
     # a game: draw / play / hand work with no prefix
     bot.sessions.clear(); s = bot.Session(OWNER, 7); s.guild_id = 100; s.players = [OWNER, 2]
     import random; from game import Game, Card

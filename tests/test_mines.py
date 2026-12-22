@@ -132,7 +132,7 @@ async def main():
     # start
     m = msg("p mines", 1, ch); await bot.handle_prefix(m)
     a, kw = ch.sent[-1]; e = kw["embed"]; assert "Minesweeper (easy)" in e.title and "file" in kw and "first tile is always safe" in e.description
-    g = bot.mine_games[1]; assert g.board.level == "easy" and g.msg_id == 1000 + len(ch.sent) - 1; first_id = g.msg_id; base = len(ch.sent); m.delete.assert_awaited()
+    g = bot.mine_games[1]; assert g.board.level == "easy" and g.msg_id == 1000 + len(ch.sent) - 1; first_id = g.msg_id; base = len(ch.sent); m.delete.assert_not_awaited()
     # typing a bare tile plays it, the move message is tidied, the old board is replaced
     m = await on_msg("e5", 1, ch); assert g.board.mines is not None and (4, 4) in g.board.revealed and len(ch.sent) == base + 1
     assert deleted == [(7, first_id)] and g.msg_id == first_id + 1; m.delete.assert_awaited()
