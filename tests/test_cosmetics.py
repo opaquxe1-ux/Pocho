@@ -194,7 +194,7 @@ async def main():
     m = msg("owned"); assert await bot.handle_prefix(m) is True
     bot.flags.set("noprefix", False)
     # whatsnew still valid and the help mentions the commands
-    assert bot.whatsnew.ENTRIES[0]["version"] == "3.6"
+    assert bot.whatsnew.ENTRIES[0]["version"] == "3.7"
     ct = bot.commands_text(1) if hasattr(bot, "commands_text") else ""
     print("cosmetics ok")
 asyncio.run(main())

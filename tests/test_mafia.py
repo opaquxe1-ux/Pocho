@@ -1,0 +1,205 @@
+import os as _os; _HERE = _os.path.dirname(_os.path.abspath(__file__)); _ROOT = _os.path.dirname(_HERE)
+import asyncio, collections, random, sys, tempfile
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+sys.path.insert(0, _ROOT)
+import discord
+import bot, mafia as m
+from moderation import Blocklist
+bot.blocklist = Blocklist(tempfile.mktemp(suffix=".json")); bot.prefix_enabled = True
+fails = 0
+def check(c, msg):
+    global fails
+    if not c: fails += 1; print("FAIL", msg)
+def refused(fn, *a):
+    try: fn(*a)
+    except m.MafiaError: return True
+    return False
+
+# ---------------- rules
+for n in range(5, 16):
+    r = m.role_list(n); c = collections.Counter(r)
+    check(len(r) == n and c["mafia"] == (1 if n < 7 else 2 if n < 10 else 3 if n < 13 else 4), f"mafia count {n}")
+    check(c["doctor"] == c["detective"] == 1 and c["jester"] == (n >= 10) and c["vigilante"] == (n >= 13), f"specials {n}")
+check(refused(m.role_list, 4) and refused(m.role_list, 16), "size limits")
+
+def table(roles):
+    g = m.MafiaGame(list(range(1, len(roles) + 1)), random.Random(1)); g.roles = dict(enumerate(roles, 1)); return g
+MIX = ["mafia", "mafia", "doctor", "detective", "vigilante", "jester", "villager", "villager", "villager"]   # 1..9
+g = table(MIX)
+check(refused(g.pick, 1, 2) and refused(g.pick, 7, 1) and refused(g.pick, 5, 5), "no killing teammates, villagers can't act, no self-shot")
+g.pick(1, 7); g.pick(2, 7); g.pick(3, 7); check(g.pick(4, 1) is True and refused(g.pick, 4, 2), "detective learns once")
+check(not g.night_done(), "waits for the vigilante"); g.pick(5, m.SKIP); check(g.night_done(), "all acted")
+res = g.end_night(); check(res == {"dead": [], "saved": True} and g.bullet and g.phase == "day", "doctor saves, bullet kept")
+check(refused(g.vote, 1, 7), "no voting by day")
+g.start_vote(); check(refused(g.vote, 1, 1) and refused(g.vote, 99, 1), "no self vote or strangers")
+g.vote(1, 7); g.vote(2, 8); check(g.end_vote() is None, "tie: nobody")
+check(refused(g.pick, 3, 7), "doctor can't repeat")
+g.pick(1, 8); g.pick(2, 8); g.pick(5, 9); g.pick(3, 3); g.pick(4, 6); check(g.checks[-1] == (6, False), "jester checks as not mafia")
+res = g.end_night(); check(sorted(res["dead"]) == [8, 9] and not g.bullet and not g.can_act(5), "two deaths, bullet used")
+g.start_vote(); check(refused(g.vote, 8, 1) and refused(g.vote, 1, 8), "dead can't vote or be voted")
+for u in (1, 2, 3): g.vote(u, m.SKIP)
+g.vote(4, 1); g.vote(5, 1); check(g.end_vote() is None, "skip wins")
+g.end_night(); g.start_vote()
+for u in (1, 2, 3): g.vote(u, 6)
+check(g.end_vote() == 6 and g.winner() == "jester" and g.winners("jester") == [6], "jester voted out wins alone")
+g = table(["mafia", "doctor", "detective", "villager", "villager"]); g.end_night(); g.start_vote()
+for u in (2, 3, 4): g.vote(u, 1)
+g.end_vote(); check(g.winner() == "town" and g.winners("town") == [2, 3, 4, 5], "town wins, all of town")
+g = table(["mafia", "doctor", "detective", "villager", "villager"])
+g.leave(4); check(g.winner() is None, "4 left"); g.leave(5); check(g.winner() is None, "3 left"); g.leave(2)
+check(g.winner() == "mafia" and g.winners("town") == [3], "parity; leavers can't win")
+g = table(["mafia", "doctor", "detective", "villager", "villager"])
+for _ in range(2): g.end_night(); g.start_vote(); g.end_vote()
+check(g.quiet_rounds == 2, "quiet rounds counted")
+
+# ---------------- fake Discord
+class Msg:
+    def __init__(self, ch, kw): self.ch, self.kw, self.edits = ch, kw, []
+    async def edit(self, **kw): self.edits.append(kw)
+class Thread:
+    mention = "<#777>"
+    def __init__(self): self.sent, self.archived = [], False
+    async def send(self, *a, **kw): self.sent.append(kw)
+    async def edit(self, **kw): self.archived = kw.get("archived")
+class Channel:
+    def __init__(self, cid, threads=True): self.id, self.sent, self.threads, self.ok = cid, [], [], threads; self.fail = False
+    async def send(self, content=None, **kw):
+        if self.fail: raise discord.Forbidden(MagicMock(status=403), "no")
+        kw["content"] = content; msg = Msg(self, kw); self.sent.append(msg); return msg
+    async def create_thread(self, **kw):
+        if not self.ok: raise discord.Forbidden(MagicMock(status=403), "no")
+        assert kw["type"] == discord.ChannelType.private_thread and kw["invitable"] is False
+        t = Thread(); self.threads.append(t); return t
+    def permissions_for(self, a): return SimpleNamespace(manage_messages=a.id == 900)
+def words(msg):
+    es = ([msg.kw["embed"]] if msg.kw.get("embed") else []) + list(msg.kw.get("embeds") or [])
+    return " ".join(f"{e.title or ''} {e.description or ''}" for e in es)
+def message(ch, uid, content):
+    a = SimpleNamespace(id=uid, display_name=f"P{uid}", mention=f"<@{uid}>", bot=False)
+    return SimpleNamespace(author=a, channel=ch, guild=SimpleNamespace(id=5), content=content, attachments=[])
+class Inter:
+    def __init__(self, uid):
+        self.user = SimpleNamespace(id=uid, display_name=f"P{uid}"); self.guild_id = 5
+        self.response = SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock())
+    def shown(self):
+        c = (self.response.send_message.call_args or self.response.edit_message.call_args); return c.kwargs
+async def press(view, label, uid):
+    b = next((x for x in view.children if x.label == label), None)
+    assert b is not None, (label, [x.label for x in view.children])
+    i = Inter(uid)
+    if await view.interaction_check(i): await b.callback(i)
+    return i
+U = [10 ** 17 + i for i in range(1, 16)]
+async def until(fn, what):
+    for _ in range(600):
+        if fn(): return
+        await asyncio.sleep(0.005)
+    raise AssertionError("timed out: " + what)
+
+async def lobby_tests():
+    ch = Channel(1); other = Channel(2)
+    for w in ("rules", "top", "stats", "history", "top weekly"):
+        n = len(ch.sent); await bot.handle_prefix(message(ch, U[0], f"P mafia {w}")); check(len(ch.sent) == n + 1 and ch.sent[-1].kw.get("embed"), f"{w} answers with an embed")
+    await bot.handle_prefix(message(ch, U[0], "P mafia join")); check("no Mafia lobby" in words(ch.sent[-1]), "join without lobby")
+    await bot.handle_prefix(message(ch, U[0], "P mafia")); t = bot.mafia_tables[1]; view = t.view
+    check("Mafia lobby" in words(ch.sent[-1]) and bot.channel_busy(1) == "mafia" and bot.channel_block(1, "chess"), "lobby holds the channel")
+    await bot.handle_prefix(message(ch, U[1], "P mafia")); check("already a lobby" in words(ch.sent[-1]), "one lobby")
+    i = await press(view, "Join", U[1]); check(t.players == U[:2] and "2/15" in i.shown()["embed"].description, "join button")
+    i = await press(view, "Join", U[1]); check("already in" in i.shown()["embed"].description, "no double join")
+    await bot.handle_prefix(message(other, U[1], "P mafia")); check("already in a Mafia game" in words(other.sent[-1]) and 2 not in bot.mafia_tables, "one game per person")
+    i = await press(view, "Start game", U[0]); check("at least 5" in i.shown()["embed"].description, "too few")
+    i = await press(view, "Start game", U[1]); check("Only the host" in i.shown()["embed"].description, "only host")
+    await press(view, "Leave", U[0]); check(t.host == U[1], "host passes on")
+    await bot.handle_prefix(message(ch, U[4], "P mafia end")); check(1 in bot.mafia_tables and "Only the host" in words(ch.sent[-1]), "stranger can't end")
+    await bot.handle_prefix(message(ch, 900, "P mafia end")); check(1 not in bot.mafia_tables, "moderator can end")
+    await bot.handle_prefix(message(ch, U[0], "P mafia")); view = bot.mafia_tables[1].view
+    i = await press(view, "Leave", U[0]); check(1 not in bot.mafia_tables and "closed" in i.shown()["embed"].description, "last one out closes it")
+    bot.flags.set("off:mafia:1", True); await bot.handle_prefix(message(ch, U[0], "P mafia")); check("turned off" in words(ch.sent[-1]), "disable works"); bot.flags.set("off:mafia:1", False)
+    ch.fail = True
+    try: await bot.maf_command(ch, 5, U[0], "A", "")
+    except discord.HTTPException: pass
+    check(1 not in bot.mafia_tables, "a failed lobby post frees the channel")
+
+async def open_game(ch, n, roles=None):
+    await bot.handle_prefix(message(ch, U[0], "P mafia")); t = bot.mafia_tables[ch.id]
+    for u in U[1:n]: check(bot.maf_join(t, u, f"P{u}") is None, "join")
+    check(bot.maf_begin(t, U[0]) is None, "begin")
+    if roles: t.game.roles = dict(zip(U, roles))
+    return t
+
+async def full_game():
+    bot.MAFIA_NIGHT = bot.MAFIA_DAY = bot.MAFIA_VOTE = 0.6; bot.MAFIA_MIN_NIGHT = 0.02; bot.MAFIA_TICK = 0.01
+    ch = Channel(10)
+    t = await open_game(ch, 7, ["mafia", "mafia", "doctor", "detective", "villager", "villager", "villager"]); g = t.game
+    await until(lambda: isinstance(t.view, bot.MafiaRoleView), "night 1")
+    night = t.message; check("Night 1" in words(night) and night.kw["content"].count("<@") == 7 and not any(r in words(night) for r in (f"<@{U[0]}> 🔪",)), "night post pings all")
+    check(len(ch.threads) == 1 and f"<@{U[0]}>" in ch.threads[0].sent[0]["content"] and U[2] not in [int(x) for x in ch.threads[0].sent[0]["content"].replace("<@", "").replace(">", "").split()], "thread has only the mafia")
+    rv = t.view; label = "My role & night action"
+    i = await press(rv, label, U[4]); k = i.shown(); check(k["ephemeral"] and "Villager" in k["embed"].title and "view" not in k, "villager sees no buttons")
+    i = await press(rv, label, 12345); check("not in this game" in i.shown()["embed"].description, "outsider")
+    i = await press(rv, label, U[0]); k = i.shown(); check(k["ephemeral"] and f"<@{U[1]}>" in k["embed"].description and f"P{U[1]}" not in [b.label for b in k["view"].children], "mafia sees team, can't target it")
+    stale = k["view"]; await press(stale, f"P{U[4]}", U[0]); check("picks" in ch.threads[0].sent[-1]["embed"].description, "pick shown in the thread")
+    i = await press(rv, label, U[1]); check(f"P{U[4]}" in i.shown()["embed"].description, "teammate sees the pick"); await press(i.shown()["view"], f"P{U[4]}", U[1])
+    i = await press(rv, label, U[3]); i = await press(i.shown()["view"], f"P{U[0]}", U[3]); k = i.shown(); check("is 🔪 **mafia**!" in k["embed"].description and k["view"] is None, "detective result is private")
+    i = await press(rv, label, U[2]); await press(i.shown()["view"], f"P{U[6]}", U[2])
+    await until(lambda: g.phase == "day", "day 1"); await until(lambda: "Day 1" in words(t.message), "day post")
+    check(f"<@{U[4]}> was found dead" in words(t.message) and "Villager" in words(t.message) and night.edits[-1] == {"view": None}, "death announced, night buttons removed")
+    i = await press(stale, f"P{U[5]}", U[0]); check("Too late" in i.shown()["embed"].title and g.picks == {}, "stale night button")
+    await until(lambda: isinstance(t.view, bot.MafiaVoteView), "vote 1"); vv = t.view
+    i = await press(vv, f"P{U[0]}", U[4]); check("you're out" in i.shown()["embed"].description.lower(), "dead can't vote")
+    i = await press(vv, f"P{U[1]}", U[2]); check(f"P{U[2]}" in i.shown()["embed"].description, "votes show names")
+    for u in (U[2], U[3], U[5], U[6], U[1]): i = await press(vv, f"P{U[0]}", u)
+    check("**5**" in i.shown()["embed"].description, "vote changed, not doubled"); await press(vv, "Skip", U[0])
+    await until(lambda: g.round == 2 and isinstance(t.view, bot.MafiaRoleView), "night 2")
+    check(f"<@{U[0]}> was voted out" in words(t.message) and "Mafia" in words(t.message) and t.message.kw["content"] is None, "verdict shown, pinged only once")
+    # the second mafia member walks out -> town wins at once
+    await bot.handle_prefix(message(ch, U[1], "P mafia leave")); await t.task
+    end = words(ch.sent[-1]); check("The town wins" in end and end.count("🏆") == 5 and "🚪 left" in end, "end screen: all of town wins")
+    check(10 not in bot.mafia_tables and ch.threads[0].archived is True, "cleaned up, thread archived")
+    s = bot.mafia_stats
+    check(s.get(U[4])["wins"] == 1 and s.get(U[0])["mafia"] == [1, 0] and s.get(U[0])["wins"] == 0, "stats, dead townie wins too")
+    check(bot.period_stats.board("mafia", "daily", limit=0)[0][1] == 1 and "1 win" in bot.maf_board_text(), "boards")
+    check("as 🧑‍🌾 **Villager**" in bot.maf_history_text(U[4]) and "As mafia" in bot.maf_stats_text(U[0]), "history and stats text")
+    check(m.MafiaStats(s.path).get(U[4])["wins"] == 1, "saved to disk")
+
+async def other_games():
+    # no thread permission: the game still runs and says why
+    ch = Channel(11, threads=False); t = await open_game(ch, 7)
+    await until(lambda: ch.sent and isinstance(t.view, bot.MafiaRoleView), "night"); check("Create Private Threads" in words(t.message) and t.thread is None, "permission note")
+    before = len(bot.mafia_stats.data["games"])
+    e = bot.end_other_games(11); await asyncio.sleep(0.05); check(e == "Mafia" and 11 not in bot.mafia_tables and t.task.done(), "owner end")
+    # nobody plays: it stops by itself and doesn't count
+    bot.MAFIA_NIGHT = bot.MAFIA_DAY = bot.MAFIA_VOTE = 0.03
+    ch = Channel(12); t = await open_game(ch, 5); await t.task
+    check("Nobody has done anything" in words(ch.sent[-1]) and 12 not in bot.mafia_tables and not ch.threads, "quiet game ends; no thread for one mafia")
+    # the channel disappears mid-game
+    ch = Channel(13); t = await open_game(ch, 5); ch.fail = True; await t.task; check(13 not in bot.mafia_tables, "lost channel cleans up")
+    # banned player is removed
+    bot.MAFIA_NIGHT = 5; ch = Channel(14); t = await open_game(ch, 6, ["mafia", "doctor", "detective", "villager", "villager", "villager"])
+    await until(lambda: isinstance(t.view, bot.MafiaRoleView), "night"); check(await bot.remove_everywhere(U[4]) == 1 and U[4] not in t.game.alive, "ban removes from mafia")
+    await bot.handle_prefix(message(ch, U[0], "P mafia end")); check(14 not in bot.mafia_tables, "host ends")
+    check(len(bot.mafia_stats.data["games"]) == before, "unfinished games don't count")
+    # the biggest table: buttons and embeds stay inside Discord's limits
+    g15 = bot.MafiaTable(Channel(15), 5, U[0], "x" * 40); g15.players = list(U); g15.names = {u: "W" * 40 for u in U}; g15.game = m.MafiaGame(U)
+    g15.game.end_night(); g15.game.start_vote(); v = bot.MafiaVoteView(g15); check(len(v.children) <= 25 and all(len(b.label) <= 80 for b in v.children), "button limits")
+    for u in U: g15.game.vote(u, U[0] if u != U[0] else U[1])
+    check(len(bot.maf_vote_embed(g15).description) < 4000 and len(bot.maf_rules_text()) < 3900 and len(bot.maf_end_embed(g15, "town").description) < 4000, "text limits")
+
+async def slash():
+    i = MagicMock(); i.user = SimpleNamespace(id=U[0], display_name="A"); i.channel = Channel(20); i.guild_id = 5
+    i.response.defer = AsyncMock(); i.followup.send = AsyncMock(); i.permissions.manage_messages = False
+    await bot.mafia_slash.callback(i, None, None); check(20 in bot.mafia_tables and i.followup.send.called, "/mafia opens a lobby")
+    await bot.mafia_slash.callback(i, "end", None); check(20 not in bot.mafia_tables, "/mafia end")
+    await bot.mafia_slash.callback(i, "stats", SimpleNamespace(id=U[4])); check(str(U[4]) in i.followup.send.call_args.kwargs["embed"].description, "/mafia stats user")
+
+async def main():
+    await lobby_tests(); await full_game(); await other_games(); await slash()
+asyncio.run(main())
+
+bot.flags.set("noprefix", True)
+for text, ok in (("mafia", True), ("mafia join", True), ("mafia top weekly", True), (f"mafia stats <@{U[0]}>", True), ("lb mafia", True), ("mafia is fun", False), ("mafia start already guys", False)):
+    r = bot.match_noprefix(message(Channel(1), bot.OWNER_ID, text)); check((r is not None) == ok, f"no-prefix {text!r}")
+bot.flags.set("noprefix", False)
+print("fails=", fails)
+sys.exit(1 if fails else 0)

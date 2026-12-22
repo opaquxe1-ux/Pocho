@@ -146,7 +146,7 @@ battleship_slash = _mini_slash(bs_kit, "battleship", "Battleship: challenge some
 @app_commands.describe(period="Today or this week (resets at midnight UTC; weeks start on Monday)", game="Which game (default: all games)")
 @app_commands.choices(period=[app_commands.Choice(name="daily", value="daily"), app_commands.Choice(name="weekly", value="weekly")],
                       game=[app_commands.Choice(name=n, value=v) for n, v in (("all games", "all"), ("chess", "chess"), ("4 in a Row", "4row"),
-                                                                              ("Tic-Tac-Toe", "ttt"), ("Battleship", "bs"), ("Pocho", "pocho"))])
+                                                                              ("Tic-Tac-Toe", "ttt"), ("Battleship", "bs"), ("Pocho", "pocho"), ("Mafia", "mafia"))])
 async def top_slash(interaction: discord.Interaction, period: str, game: Optional[str] = None):
     await interaction.response.send_message(embed=info_embeds(period_board_text(game or "all", period))[0], allowed_mentions=NO_PINGS)
 
@@ -169,4 +169,23 @@ async def puzzle_slash(interaction: discord.Interaction, action: Optional[str] =
     await puzzle_send(interaction.followup.send)
 
 
-EXTRA_SLASH = [puzzle_slash, profile_slash, top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
+@app_commands.command(name="mafia", description="Mafia: find the killers among you (5 to 15 players)")
+@app_commands.describe(action="What to do (leave empty to open a lobby)", user="Whose stats or history (default: you)")
+@app_commands.choices(action=[app_commands.Choice(name=n, value=v) for n, v in (
+    ("join", "join"), ("leave", "leave"), ("start the game", "start"), ("end the game", "end"),
+    ("rules", "rules"), ("leaderboard", "top"), ("stats", "stats"), ("history", "history"))])
+@app_commands.guild_only()
+async def mafia_slash(interaction: discord.Interaction, action: Optional[str] = None, user: Optional[discord.User] = None):
+    rest = action or ""
+    if user is not None and action in ("stats", "history"):
+        rest += f" {user.id}"
+    await interaction.response.defer(ephemeral=True)
+    try:
+        e = await maf_command(interaction.channel, interaction.guild_id or 0, interaction.user.id, interaction.user.display_name, rest,
+                              interaction.permissions.manage_messages)
+    except discord.HTTPException:
+        e = maf_embed("🔪 Mafia", "❌ I couldn't post here. I need View Channel, Send Messages and Embed Links in this channel.", discord.Color.red())
+    await interaction.followup.send(embed=e or maf_embed("🔪 Mafia", "Done.", discord.Color.green()), ephemeral=True)
+
+
+EXTRA_SLASH = [mafia_slash, puzzle_slash, profile_slash, top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]

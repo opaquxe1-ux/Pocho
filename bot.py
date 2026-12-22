@@ -25,6 +25,8 @@ Environment variables:
   CHESS_IDLE_MINUTES (optional) minutes a player may take per move in untimed chess before forfeiting (default 30)
   GAMELOG_FILE   (optional) finished games kept for history and replays (default game_log.json)
   SUPPORT_GUILD_ID (optional) The support server's ID. Custom roles (`P role`) only work there; empty turns them off
+  MAFIA_STATS_FILE (optional) Mafia results (default mafia_stats.json)
+  MAFIA_NIGHT_SECONDS, MAFIA_DAY_SECONDS, MAFIA_VOTE_SECONDS (optional) Mafia timers (default 45, 120, 45)
   ROLETAGS_FILE (optional) Role-based tags and who chose which (default role_tags.json)
   CUSTOMROLES_FILE (optional) Who owns, co-owns and wears the custom roles (default custom_roles.json)
   PERIODSTATS_FILE (optional) daily and weekly win counts for the boards (default period_stats.json)
@@ -139,7 +141,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"),
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"),
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -1550,8 +1552,8 @@ async def no_game(interaction: discord.Interaction) -> None:
     )
 
 
-GAME_ALIASES = {"pocho": "pocho", "chess": "chess", "4row": "4row", "fourrow": "4row", "four": "4row", "connect4": "4row", "c4": "4row", "ttt": "ttt", "tictactoe": "ttt", "tic": "ttt", "tictac": "ttt", "bs": "bs", "battleship": "bs", "ships": "bs", "minesweeper": "mines", "mines": "mines", "mine": "mines", "ms": "mines"}
-GAME_LABELS = {"pocho": "Pocho", "chess": "Chess", "mines": "Minesweeper", "4row": "4 in a Row", "ttt": "Tic-Tac-Toe", "bs": "Battleship"}
+GAME_ALIASES = {"pocho": "pocho", "chess": "chess", "4row": "4row", "fourrow": "4row", "four": "4row", "connect4": "4row", "c4": "4row", "ttt": "ttt", "tictactoe": "ttt", "tic": "ttt", "tictac": "ttt", "bs": "bs", "battleship": "bs", "ships": "bs", "minesweeper": "mines", "mines": "mines", "mine": "mines", "ms": "mines", "mafia": "mafia"}
+GAME_LABELS = {"pocho": "Pocho", "chess": "Chess", "mines": "Minesweeper", "4row": "4 in a Row", "ttt": "Tic-Tac-Toe", "bs": "Battleship", "mafia": "Mafia"}
 
 
 def is_disabled(game: str, cid: int) -> bool:
@@ -1590,6 +1592,9 @@ def end_other_games(cid: int) -> str:
     for kit in MINI_KITS.values():
         if kit.end_in_channel(cid):
             ended.append(kit.label)
+    if cid in mafia_tables:
+        maf_stop_later(mafia_tables[cid], "The bot owner ended this game. It doesn't count in anyone's stats.")
+        ended.append("Mafia")
     return " and ".join(dict.fromkeys(ended))
 
 
@@ -1605,6 +1610,8 @@ def channel_busy(cid: int, game: str = "") -> Optional[str]:
     for key, kit in MINI_KITS.items():
         if kit.running_in(cid):
             return key
+    if cid in mafia_tables:
+        return "mafia"
     sweep_mines()
     if any(g.channel_id == cid for g in mine_games.values()):
         return "mines"
@@ -1722,7 +1729,7 @@ async def remove_everywhere(uid: int) -> int:
     for s in list({id(x): x for x in sessions.values()}.values()):
         if await remove_from_session(s, uid, excused=True):
             count += 1
-    return count
+    return count + await maf_remove_everywhere(uid)
 
 
 @pocho.command(
@@ -1861,6 +1868,7 @@ _include("bot_profile")
 _include("bot_puzzle")
 _include("bot_pochobot")
 _include("bot_roles")
+_include("bot_mafia")
 
 
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
@@ -2334,7 +2342,7 @@ async def fourrow_cmd(interaction: discord.Interaction, action: str, opponent: O
         await interaction.response.send_message(error, ephemeral=True)
 
 
-GAME_CHOICES = [app_commands.Choice(name=n, value=v) for n, v in (("Pocho", "pocho"), ("Chess", "chess"), ("Minesweeper", "mines"), ("4 in a Row", "4row"), ("Tic-Tac-Toe", "ttt"), ("Battleship", "bs"))]
+GAME_CHOICES = [app_commands.Choice(name=n, value=v) for n, v in (("Pocho", "pocho"), ("Chess", "chess"), ("Minesweeper", "mines"), ("4 in a Row", "4row"), ("Tic-Tac-Toe", "ttt"), ("Battleship", "bs"), ("Mafia", "mafia"))]
 
 
 async def game_switch_slash(interaction: discord.Interaction, command: str, game: str, channel):
@@ -2485,7 +2493,7 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles", "tag",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles", "tag", "mafia",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -2641,6 +2649,7 @@ COMMAND_PAGES = [
     ("4row", "4 in a Row", ("4row", "fourrow", "4", "c4")),
     ("ttt", "Tic-Tac-Toe", ("ttt", "tictactoe", "tic", "tictac")),
     ("bs", "Battleship", ("bs", "battleship", "ships")),
+    ("mafia", "Mafia", ("mafia", "maf", "werewolf")),
     ("other", "Settings & more", ("other", "settings", "more", "setting", "misc")),
 ]
 
@@ -2753,6 +2762,20 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}disable bs`, `{P}enable bs`: server admins turn it off or on\n"
             "`/battleship`: the slash version"
         )
+    if key == "mafia":
+        return (
+            "**Mafia**\n"
+            f"`{P}mafia`: open a lobby ({mfa.MIN_PLAYERS} to {mfa.MAX_PLAYERS} players). Press **Join**, then the host presses **Start game**\n"
+            f"`{P}mafia join`, `{P}mafia leave`: join the lobby, or leave the lobby or game (leaving a game counts as a loss)\n"
+            f"`{P}mafia start`: the host starts the game. `{P}mafia end`: the host or a moderator ends it\n"
+            "Press **My role & night action** to see your role and act at night. Only you can see it\n"
+            f"`{P}mafia rules`: how to play, every role and the timers\n"
+            f"`{P}mafia stats` (or `{P}mafia stats @user`): wins as town, mafia and jester\n"
+            f"`{P}mafia history` (or `{P}mafia history @user`): the last games\n"
+            f"`{P}mafia top`: most wins (`{P}mafia top weekly` or `daily`)\n"
+            f"`{P}disable mafia`, `{P}enable mafia`: server admins turn it off or on\n"
+            "`/mafia`: the slash version"
+        )
     text = (
         "**Settings & more**\n"
         "\n**🏆 Fun & profile**\n"
@@ -2777,13 +2800,13 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}tag <name>`: show one of them. `{P}tag none` hides your tag, `{P}tag auto` goes back to your highest role's\n"
         "\n**⚙️ Server settings**\n"
         f"`{P}ms settings`: chording and chord flagging. `{P}chess timed settings`: your timed chess settings\n"
-        f"`{P}disable pocho|chess|minesweeper|4row|ttt|bs [#channel ...]`, `{P}enable ...`: server admins turn a game off or on. `{P}disabled` lists what's off\n"
+        f"`{P}disable pocho|chess|minesweeper|4row|ttt|bs|mafia [#channel ...]`, `{P}enable ...`: server admins turn a game off or on. `{P}disabled` lists what's off\n"
         f"`{P}prefix`: see or change the command prefix\n"
         "\n**ℹ️ Info**\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}market`: the cosmetics market (coming soon)\n"
-        f"`{P}commands [pocho|ms|chess|4row|ttt|bs|more]`: this help\n"
-        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/top` (daily or weekly boards), `/profile`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
+        f"`{P}commands [pocho|ms|chess|4row|ttt|bs|mafia|more]`: this help\n"
+        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/mafia`, `/top` (daily or weekly boards), `/profile`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -2875,8 +2898,8 @@ OWNER_HELP = (
     f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`, `pocho_tester`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
-    f"`{PREFIX}disable pocho|chess|minesweeper|4row|ttt|bs [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
-    f"`{PREFIX}enable pocho|chess|minesweeper|4row|ttt|bs [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
+    f"`{PREFIX}disable pocho|chess|minesweeper|4row|ttt|bs|mafia [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
+    f"`{PREFIX}enable pocho|chess|minesweeper|4row|ttt|bs|mafia [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
     f"`{PREFIX}servers`: every server the bot is in, with its ID\n"
     f"`{PREFIX}server [id]`: one server's setup: prefix, turned-off games, games running, and the bot's permissions (this server if no ID)\n"
     f"`{PREFIX}debug`: bot health: ping, uptime, servers, games, queue, backups and the saved error log (with messages and where in the code). `{PREFIX}debug clear` empties it\n"
@@ -3078,7 +3101,8 @@ async def send_owner_help(message, args, say) -> None:
 CHANNEL_NEEDS = (
     ("view_channel", "View Channel", True), ("send_messages", "Send Messages", True),
     ("embed_links", "Embed Links", True), ("attach_files", "Attach Files (card and board pictures)", True),
-    ("read_message_history", "Read Message History", True), ("manage_messages", "Manage Messages (tidies command messages)", False),
+    ("read_message_history", "Read Message History", True), ("create_private_threads", "Create Private Threads (mafia chat)", False),
+    ("send_messages_in_threads", "Send Messages in Threads (mafia chat)", False), ("manage_messages", "Manage Messages (tidies command messages)", False),
 )
 
 
@@ -3221,6 +3245,7 @@ async def handle_restart(message: discord.Message, command: str, tokens: list[st
         return await say("⏳ Already restarting.")
     force = tokens[:1] == ["force"]
     live = {id(x): x for x in sessions.values() if x.game is not None}
+    live.update({id(x): x for x in mafia_tables.values() if x.game is not None})
     if command == "update":
         try:
             names = await asyncio.to_thread(updater.update_sync)
@@ -3296,7 +3321,7 @@ def disabled_text(guild_id: Optional[int], is_owner: bool) -> str:
 
 
 async def handle_game_switch(message: discord.Message, command: str, rest: str) -> None:
-    """`P disable|enable pocho|chess|minesweeper|4row|ttt|bs [#channel ...]` for server admins (and the owner), `P disabled` for all."""
+    """`P disable|enable pocho|chess|minesweeper|4row|ttt|bs|mafia [#channel ...]` for server admins (and the owner), `P disabled` for all."""
     uid = message.author.id
     owner = uid == OWNER_ID or getattr(message, "owner_proxy", False) is True
     gid = getattr(message.guild, "id", None)
@@ -3363,6 +3388,8 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         for kit_ in MINI_KITS.values():
             for g in kit_.unique():
                 lines.append(f"`{g.channel_id}` {kit_.label.lower()}: {who(g.first)} vs {who(g.second)}, move {len(g.moves) + 1}")
+        for t_ in mafia_tables.values():
+            lines.append(f"`{t_.channel_id}` mafia: " + (f"{len(t_.game.alive)} of {len(t_.players)} alive" if t_.game else f"lobby, {len(t_.players)} joined"))
         for m_ in mine_games.values():
             lines.append(f"`{m_.channel_id}` minesweeper: <@{m_.uid}>")
         if not lines:
@@ -3597,7 +3624,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "tagrole", "debug", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles",
+    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles", "mafia",
 }
 
 
@@ -3645,7 +3672,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None  # "stats are cool" is just chat
     if rest and command in ("lb", "leaderboard"):
         words = rest.lower().split()
-        ok = words in (["ranked"], ["rank"], ["r"], ["chess"], ["4row"], ["fourrow"], ["ttt"], ["tictactoe"], ["bs"], ["battleship"]) or parse_period_board(rest) is not None or (
+        ok = words in (["ranked"], ["rank"], ["r"], ["chess"], ["4row"], ["fourrow"], ["ttt"], ["tictactoe"], ["bs"], ["battleship"], ["mafia"]) or parse_period_board(rest) is not None or (
             words[0] in ("mines", "ms") and len(words) <= 2 and (len(words) == 1 or words[1] in ("easy", "medium", "hard", "wins"))
         )
         if not ok:
@@ -3680,6 +3707,9 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "tag me" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
+    if command == "mafia" and rest and not (rest.lower().split()[0] in MAFIA_WORDS and len(rest.split()) <= 2
+                                             and (len(rest.split()) == 1 or USER_TOKEN.fullmatch(rest.split()[1]) or period_word(rest.split()[1]))):
+        return None   # "mafia is fun" is just chat
     if command == "server" and rest and rest.lower() != "roles" and not re.fullmatch(r"\d{15,25}", rest):
         return None   # "server is down" is just chat
     if command == "timed" and not (rest and rest.lower().split()[0] == "chess" and len(rest.split()) <= 3):
@@ -3773,6 +3803,8 @@ async def handle_prefix(message: discord.Message) -> bool:
             text = fr_board_text()
         elif rest.lower().split()[:1] and rest.lower().split()[0] in MINI_COMMANDS:
             text = MINI_COMMANDS[rest.lower().split()[0]].board_text()
+        elif rest.lower().split()[:1] == ["mafia"]:
+            text = maf_board_text()
         elif rest.lower().split()[:1] in (["mines"], ["ms"]):
             level = (rest.lower().split()[1:] or ["easy"])[0]
             if level == "wins":
@@ -3833,6 +3865,8 @@ async def handle_prefix(message: discord.Message) -> bool:
         await profile_prefix(message, uid, rest)
     elif command == "puzzle":
         await puzzle_prefix(message, uid, rest)
+    elif command == "mafia":
+        await mafia_prefix(message, uid, rest)
     elif command == "role":
         await role_prefix(message, uid, rest)
     elif command == "roles":

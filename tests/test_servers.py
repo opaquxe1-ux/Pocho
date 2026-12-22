@@ -6,7 +6,7 @@ exec(src[:src.index("def play(")])
 exec(src[src.index("# ---------- bot"):src.index("async def main():")])
 
 def perms(**kw):
-    base = dict(view_channel=True, send_messages=True, embed_links=True, attach_files=True, read_message_history=True, manage_messages=True)
+    base = dict(view_channel=True, send_messages=True, embed_links=True, attach_files=True, read_message_history=True, create_private_threads=True, send_messages_in_threads=True, manage_messages=True)
     base.update(kw); return MagicMock(**base)
 class Chan:
     def __init__(self, cid, guild, p): self.id, self.guild, self._p = cid, guild, p
