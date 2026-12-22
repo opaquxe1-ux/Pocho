@@ -64,11 +64,11 @@ async def main():
     m = await say("p oc v", OWNER); e = m.channel.send.call_args.kwargs["embed"]; assert e.title.startswith("Owner commands") and "`P ban @user" in e.description
     m = await say("p oc", OWNER); e = m.author.send.call_args.kwargs["embed"]; assert e.title.startswith("Owner commands")
     m = await say("p stats nobody"); assert "Say who" in etext(m.channel.send.call_args) and "embed" not in m.channel.send.call_args.kwargs   # errors stay plain
-    m = await say("p blacklist <@31>", OWNER); m = await say("p bans", OWNER); e = m.channel.send.call_args.kwargs["embed"]; assert e.title == "Bans and blacklist" and "[OWNER]" in e.footer.text
+    m = await say("p blacklist <@31>", OWNER); m = await say("p bans", OWNER); e = m.channel.send.call_args.kwargs["embed"]; assert e.title == "Bans and blacklist" and "[DEVELOPER]" in e.footer.text
     m = await say("p remove <@31> f blacklist", OWNER)
     m = await say("p games", OWNER); assert "No games" in etext(m.channel.send.call_args)
     m = await say("p debug", OWNER); assert m.channel.send.call_args.kwargs["embed"].title == "Debug"
-    m = await say("p stats", 1); assert "[OWNER]" not in m.channel.send.call_args.kwargs["embed"].footer.text
+    m = await say("p stats", 1); assert "[DEVELOPER]" not in m.channel.send.call_args.kwargs["embed"].footer.text
     # slash commands answer in embeds, including the ranked mode of /pocho leaderboard
     i = inter(); await bot.stats_cmd.callback(i, None); e = i.response.send_message.call_args.kwargs["embed"]; assert "Casual" in e.description and "Ranked" in e.description
     i = inter(); await bot.leaderboard_cmd.callback(i); assert "Casual" in i.response.send_message.call_args.kwargs["embed"].title

@@ -325,9 +325,9 @@ async def load_custom_emojis(client: discord.Client) -> None:
 
 
 def badge(uid: int) -> str:
-    """[OWNER] or [TESTER] label for replies to that person ('' for everyone else)."""
+    """[DEVELOPER] or [TESTER] label for replies to that person ('' for everyone else)."""
     if uid == OWNER_ID:
-        return f"{emo('pocho_owner', '👑')} **[OWNER]**"
+        return f"{emo('pocho_owner', '💻')} **[DEVELOPER]**"
     if roles.has("tester", uid):
         return f"{emo('pocho_tester', '🧪')} **[TESTER]**"
     return ""
@@ -2508,7 +2508,7 @@ class PrefixContext:
 
 async def reply_temp(message: discord.Message, text: str, seconds: Optional[int] = None) -> None:
     """Reply in the channel and @ the author. Replies stay (nothing auto-deletes).
-    The owner gets a crown and an [OWNER] tag. `seconds` is ignored and only kept so old
+    The owner gets a laptop and a [DEVELOPER] tag. `seconds` is ignored and only kept so old
     calls still work."""
     tag = badge(message.author.id)
     who = f"{tag} {message.author.mention}" if tag else message.author.mention
@@ -2576,9 +2576,9 @@ def info_embeds(text: str, title: Optional[str] = None, footer: Optional[str] = 
 
 
 def footer_for(user) -> str:
-    """'Requested by 👑 [OWNER] Name' (plain text: footers can't show custom emojis)."""
+    """'Requested by 💻 [DEVELOPER] Name' (plain text: footers can't show custom emojis)."""
     uid = getattr(user, "id", 0)
-    tag = "👑 [OWNER] " if uid == OWNER_ID else ("🧪 [TESTER] " if roles.has("tester", uid) else "")
+    tag = "💻 [DEVELOPER] " if uid == OWNER_ID else ("🧪 [TESTER] " if roles.has("tester", uid) else "")
     name = getattr(user, "display_name", None)
     name = name if isinstance(name, str) else ""
     return f"Requested by {tag}{name}".strip()
