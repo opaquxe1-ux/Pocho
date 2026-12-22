@@ -312,6 +312,23 @@ async def test_mode():
     msg.guild.fetch_member = AsyncMock(return_value=SimpleNamespace(display_name="Jack Sparrow")); msg.guild.get_member = lambda i: None
     await bot.handle_prefix(msg); t = bot.mafia_tables[60]; check(t.name(U[5]) == "Jack Sparrow", "P as uses the real name"); bot.maf_close(t)
 
+async def chat_test():
+    own = bot.OWNER_ID; DMS.clear(); SEEN.clear(); ch = Channel(50); lab = "My role"
+    await bot.handle_prefix(message(ch, U[0], f"P mafia testchat <@{U[1]}>")); check("loser" in words(ch.sent[-1]) and 50 not in bot.mafia_tables, "owner only")
+    for bad_ in ("", " hello", f" <@{own}>"): await bot.handle_prefix(message(ch, own, "P mafia testchat" + bad_)); check("❌" in words(ch.sent[-1]) and 50 not in bot.mafia_tables, f"refused {bad_!r}")
+    before = len(bot.mafia_stats.data["games"])
+    await bot.handle_prefix(message(ch, own, f"P mafia testchat <@{U[1]}>")); t = bot.mafia_tables[50]
+    check(ch.sent[-1].kw["content"] == f"<@{own}> <@{U[1]}>" and not t.room, "both pinged, nobody muted")
+    i = await press(t.view, lab, own); check([b.label for b in i.shown()["view"].children] == ["Message team"], "only the chat button")
+    await talk(i.shown()["view"], own, "hello"); check("hello" in DMS[U[1]][-1] and not seen(U[1]), "not pressed yet: DM")
+    await bot.maf_dm_message(dm(U[1], "from my DMs")); check("from my DMs" in seen(own)[-1], "answer from DMs")
+    k = await press(t.view, lab, U[1]); t.last_said.clear(); await talk(i.shown()["view"], own, "now here"); check("now here" in seen(U[1])[-1], "pressed: in the channel")
+    t.last_said.clear(); await talk(k.shown()["view"], U[1], "same"); check("same" in seen(own)[-1], "and back")
+    i = await press(t.view, lab, U[2]); check("not in this game" in i.shown()["embed"].description, "nobody else")
+    await bot.handle_prefix(message(ch, own, "P mafia end")); await asyncio.sleep(0.02); check(50 not in bot.mafia_tables and t.task.done() and len(bot.mafia_stats.data["games"]) == before, "ends, no stats")
+    old = bot.MAFIA_CHAT_TEST_SECONDS; bot.MAFIA_CHAT_TEST_SECONDS = 0.02; await bot.handle_prefix(message(ch, own, f"P mafia testchat <@{U[1]}>")); await bot.mafia_tables[50].task
+    check("test is over" in words(ch.sent[-1]) and 50 not in bot.mafia_tables, "ends by itself"); bot.MAFIA_CHAT_TEST_SECONDS = old
+
 class RoomChannel(Channel, discord.TextChannel):
     __slots__ = ("sent", "fail", "own", "me_perms", "guild", "__dict__")
     def __init__(self, cid, guild): Channel.__init__(self, cid); self.guild = guild; self.own = {}; self.me_perms = {}
@@ -364,11 +381,11 @@ async def rooms():
     bot.bot_client = None
 
 async def main():
-    await lobby_tests(); await full_game(); await other_games(); await slash(); await doctor_game(); await test_mode(); await rooms()
+    await lobby_tests(); await full_game(); await other_games(); await slash(); await doctor_game(); await test_mode(); await chat_test(); await rooms()
 asyncio.run(main())
 
 bot.flags.set("noprefix", True)
-for text, ok in (("mafia", True), ("mafia join", True), ("mafia top weekly", True), (f"mafia stats <@{U[0]}>", True), ("lb mafia", True), ("mafia test 10 jester", True), ("mafia test this please", False), ("mafia channel <#123>", True), ("mafia channel off", True), ("mafia channel sucks", False), ("mafia is fun", False), ("mafia start already guys", False)):
+for text, ok in (("mafia", True), ("mafia join", True), ("mafia top weekly", True), (f"mafia stats <@{U[0]}>", True), ("lb mafia", True), ("mafia test 10 jester", True), ("mafia test this please", False), ("mafia channel <#123>", True), ("mafia channel off", True), (f"mafia testchat <@{U[0]}>", True), ("mafia channel sucks", False), ("mafia is fun", False), ("mafia start already guys", False)):
     r = bot.match_noprefix(message(Channel(1), bot.OWNER_ID, text)); check((r is not None) == ok, f"no-prefix {text!r}")
 bot.flags.set("noprefix", False)
 print("fails=", fails)
