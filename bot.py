@@ -2578,9 +2578,9 @@ def info_embeds(text: str, title: Optional[str] = None, footer: Optional[str] = 
 
 
 def footer_for(user) -> str:
-    """'Requested by 💻 [DEVELOPER] Name' (plain text: footers can't show custom emojis)."""
+    """'Requested by [DEVELOPER] Name' (plain text, no emoji for the owner: footers can't show custom emojis)."""
     uid = getattr(user, "id", 0)
-    tag = ("👑 [OWNER] " if flags.get("tag_owner") else "💻 [DEVELOPER] ") if uid == OWNER_ID else ("🧪 [TESTER] " if roles.has("tester", uid) else "")
+    tag = ("[OWNER] " if flags.get("tag_owner") else "[DEVELOPER] ") if uid == OWNER_ID else ("🧪 [TESTER] " if roles.has("tester", uid) else "")
     name = getattr(user, "display_name", None)
     name = name if isinstance(name, str) else ""
     return f"Requested by {tag}{name}".strip()
