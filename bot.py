@@ -1416,8 +1416,10 @@ class PochoBot(discord.Client):
         await super().on_error(event_method, *args, **kwargs)
 
     async def on_message(self, message: discord.Message):
-        if message.author.bot or message.guild is None:
+        if message.author.bot:
             return
+        if message.guild is None:
+            return await maf_dm_message(message)
         if await maf_hush(message):   # before the check for text, so pictures and stickers are caught too
             return
         if not message.content:
@@ -2775,6 +2777,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}mafia join`, `{P}mafia leave`: join the lobby, or leave the lobby or game (leaving a game counts as a loss)\n"
             f"`{P}mafia start`: the host starts the game. `{P}mafia end`: the host or a moderator ends it\n"
             "Press **My role & night action** to see your role and act at night. Only you can see it\n"
+            "The mafia talk in secret by sending me DMs, which I pass to their team (from 7 players)\n"
             f"`{P}mafia rules`: how to play, every role and the timers\n"
             f"`{P}mafia stats` (or `{P}mafia stats @user`): wins as town, mafia and jester\n"
             f"`{P}mafia history` (or `{P}mafia history @user`): the last games\n"
@@ -3109,8 +3112,7 @@ async def send_owner_help(message, args, say) -> None:
 CHANNEL_NEEDS = (
     ("view_channel", "View Channel", True), ("send_messages", "Send Messages", True),
     ("embed_links", "Embed Links", True), ("attach_files", "Attach Files (card and board pictures)", True),
-    ("read_message_history", "Read Message History", True), ("create_private_threads", "Create Private Threads (mafia chat)", False),
-    ("send_messages_in_threads", "Send Messages in Threads (mafia chat)", False), ("manage_messages", "Manage Messages (tidies command messages)", False),
+    ("read_message_history", "Read Message History", True), ("manage_messages", "Manage Messages (tidies command messages)", False),
 )
 
 

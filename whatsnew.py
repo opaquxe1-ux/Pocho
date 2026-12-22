@@ -18,7 +18,7 @@ ENTRIES = [
             ("🔪 New game: Mafia", [
                 "Open a lobby with `P mafia` or `/mafia` (5 to 15 players, best with 7 or more). A few of you are secretly mafia, and the town has to vote them out.",
                 "Roles: mafia, doctor, detective, villager, plus a jester from 10 players and a vigilante from 13. Your role and night action are private, behind one button.",
-                "The mafia plot in their own private thread, and votes show who voted for whom.",
+                "The mafia plot in secret through DMs with the bot, and votes show who voted for whom.",
                 "`P mafia rules` explains everything. `P mafia stats`, `P mafia history` and `P mafia top` keep score.",
             ]),
         ],

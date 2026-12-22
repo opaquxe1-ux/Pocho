@@ -1,7 +1,8 @@
 # Mafia: `P mafia` and `/mafia`. The rules live in mafia.py; this file is the lobby, buttons, timers and embeds.
 # This file is run by bot.py (see _include) inside bot.py's own namespace, so it shares every name with it.
 #
-# Everything secret goes through private ("only you can see this") replies, plus one private thread for the mafia.
+# Everything secret goes through private ("only you can see this") replies, plus DMs that the bot passes between the
+# mafia (a thread or channel would be open to server admins).
 # Games live in memory only: a restart ends them.
 
 import mafia as mfa
@@ -42,7 +43,9 @@ class MafiaTable:
         self.game: Optional[mfa.MafiaGame] = None
         self.message = None             # the message with the live buttons
         self.view = None
-        self.thread = None
+        self.team_chat = False          # the mafia can talk through DMs (only with two or more of them)
+        self.no_dm: set[int] = set()    # mafia members whose DMs are closed; never said in public, since it would give them away
+        self.last_dm: dict[int, float] = {}
         self.task: Optional[asyncio.Task] = None
         self.ends = 0                   # when this phase is over (unix seconds)
         self.dirty = False              # the vote list changed and the message needs an update
@@ -204,7 +207,7 @@ def maf_lobby_embed(t: MafiaTable) -> discord.Embed:
     else:
         lines.append(f"**Roles for {n}:** {maf_setup_text(n)}\nThe host can press **Start game**.")
     e = maf_embed("🔪 Mafia lobby", "\n".join(lines))
-    e.set_footer(text=f"New to it? {PREFIX}mafia rules")
+    e.set_footer(text=f"New to it? {PREFIX}mafia rules · Turn on DMs from server members: from 7 players, the mafia talk through DMs with me")
     return e
 
 
@@ -316,8 +319,9 @@ def maf_secret_embed(t: MafiaTable, uid: int, note: str = "") -> discord.Embed:
     if role == "mafia":
         team = [u for u in g.mafia(alive_only=False) if u != uid]
         lines.append("Your team: " + ", ".join(f"{t.tag(u)}" + ("" if g.is_alive(u) else " (out)") for u in team) if team else "You're the only mafia member.")
-        if t.thread is not None:
-            lines.append(f"Plot together in {t.thread.mention}.")
+        if t.team_chat:
+            lines.append("💬 **Plot in secret:** send me a DM and I'll pass it to your team. Nobody else can read it, not even server admins." if uid not in t.no_dm else
+                         "⚠️ I can't DM you, so you're missing your team's messages. Turn on **Direct Messages** in this server's privacy settings, then send me a DM.")
         if g.phase == "night":
             picks = [f"{t.name(u)} → **{t.name(g.picks[u])}**" for u in g.mafia() if u in g.picks]
             if picks:
@@ -377,11 +381,8 @@ class MafiaActView(GuardedView):
         if found is not None:
             note = f"🔍 **{t.name(target)}** {'is 🔪 **mafia**!' if found else 'is **not** mafia.'}"
         await interaction.response.edit_message(embed=maf_secret_embed(t, self.uid, note), view=maf_act_view(t, self.uid))
-        if g.role(self.uid) == "mafia" and t.thread is not None and target != before:
-            try:
-                await t.thread.send(embed=maf_embed("", f"🔪 {t.tag(self.uid)} picks **{t.name(target)}** tonight.", discord.Color.dark_red()), allowed_mentions=NO_PINGS)
-            except discord.HTTPException:
-                pass
+        if g.role(self.uid) == "mafia" and target != before:
+            await maf_tell_team(t, self.uid, f"🔪 **{t.name(self.uid)}** picks **{t.name(target)}** tonight.")
 
 
 def maf_act_view(t: MafiaTable, uid: int) -> Optional[MafiaActView]:
@@ -534,11 +535,8 @@ async def maf_fakes_play(t: MafiaTable, passed: float) -> None:
                 continue
             target = mfa.SKIP if g.role(u) == "vigilante" and random.random() < 0.5 else random.choice(options)
             g.pick(u, target)
-            if g.role(u) == "mafia" and t.thread is not None:
-                try:
-                    await t.thread.send(embed=maf_embed("", f"🔪 {t.tag(u)} picks **{t.name(target)}** tonight.", discord.Color.dark_red()), allowed_mentions=NO_PINGS)
-                except discord.HTTPException:
-                    pass
+            if g.role(u) == "mafia":
+                await maf_tell_team(t, u, f"🔪 **{t.name(u)}** picks **{t.name(target)}** tonight.")
         else:
             leading = [x for x in g.tally() if x not in (u, mfa.SKIP)][:1]     # half follow the crowd, so votes don't always tie
             others = [x for x in g.alive if x != u]
@@ -564,44 +562,99 @@ async def maf_wait(t: MafiaTable, seconds: float, done=None, at_least: float = 0
         await asyncio.sleep(min(MAFIA_TICK, max(0.01, seconds - passed)))
 
 
-async def maf_open_thread(t: MafiaTable) -> str:
-    """A private thread for the mafia (only when there are at least two). Returns a line about it for the first message."""
+# ---- the mafia's secret chat: DMs to the bot, passed on to the rest of the team
+async def maf_dm(t: MafiaTable, uid: int, text: str) -> bool:
+    """DM one mafia member. Remembers whether their DMs are open. Message texts are never logged."""
+    if maf_is_fake(uid) or bot_client is None:
+        return False
+    try:
+        user = bot_client.get_user(uid) or await bot_client.fetch_user(uid)
+        await user.send(embed=maf_embed("", text, discord.Color.dark_red()), allowed_mentions=NO_PINGS)
+    except discord.HTTPException:
+        t.no_dm.add(uid)
+        return False
+    t.no_dm.discard(uid)
+    return True
+
+
+async def maf_tell_team(t: MafiaTable, sender: int, text: str) -> int:
+    """Send something to every other mafia member. Returns how many got it."""
+    if not t.team_chat:
+        return 0
+    others = [u for u in t.game.mafia(alive_only=False) if u != sender and u not in t.game.left]
+    return sum(await asyncio.gather(*(maf_dm(t, u, text) for u in others)))
+
+
+async def maf_open_chat(t: MafiaTable) -> str:
+    """Start the mafia's DM chat (only when there are at least two). Returns a line about it for the first message."""
     team = t.game.mafia()
     if len(team) < 2:
         return "There's only one mafia member with this many players, so there's no mafia chat. It starts at 7 players."
-    try:
-        t.thread = await t.channel.create_thread(name="🔪 mafia chat", type=discord.ChannelType.private_thread,
-                                                 auto_archive_duration=60, reason="Mafia game")
-        for u in team:
-            if not maf_is_fake(u):
-                await t.thread.add_user(discord.Object(u))
-        await t.thread.send(content=" ".join(f"<@{u}>" for u in team if not maf_is_fake(u)) or None, allowed_mentions=discord.AllowedMentions(users=True),
-                            embed=maf_embed("🔪 Mafia chat", "You're the mafia: " + ", ".join(f"{t.tag(u)}" for u in team) + ".\n"
-                                            "Plan here. Only your team can read this (and server moderators who can manage threads). "
-                                            "Pick your target with the button in the main channel. If you don't agree, the most picks wins, and a tie is random.",
-                                            discord.Color.dark_red()))
-        return "🔪 The mafia have a private chat. If you're one of them, the button below links to it."
-    except (discord.HTTPException, AttributeError, TypeError) as err:
-        note_error("mafia chat", err, f"channel {t.channel_id}")
-        t.thread = None
-        return ("ℹ️ There's no private mafia chat this game. I need the **Create Private Threads** and **Send Messages in Threads** permissions here. "
-                "The mafia can still see their team and each other's picks with the button.")
+    t.team_chat = True
+    names = ", ".join(f"**{t.name(u)}**" for u in team)
+    await asyncio.gather(*(maf_dm(t, u, f"🔪 **You're mafia!** Your team: {names}.\n\n"
+                                   "**Write to me here** and I'll pass it to your team. Nobody else sees it, not even server admins. "
+                                   f"Agree on who to kill, then lock it in with the button in <#{t.channel_id}>. If you don't agree, the most picks wins, and a tie is random.")
+                           for u in team))
+    return "🔪 The mafia talk in secret through DMs with me. Everyone: press the button below to see if that's you."
 
 
-async def maf_close_thread(t: MafiaTable) -> None:
-    if t.thread is None:
+def maf_team_table(uid: int) -> Optional[MafiaTable]:
+    """The running game where this person is mafia. One where they're alive comes first."""
+    found = [t for t in mafia_tables.values() if t.game is not None and not t.closed and t.team_chat and t.game.role(uid) == "mafia" and uid not in t.game.left]
+    return next((t for t in found if t.game.is_alive(uid)), found[0] if found else None)
+
+
+async def maf_dm_message(message) -> None:
+    """Someone wrote to the bot in DMs. If they're mafia in a running game, pass it to their team."""
+    uid = message.author.id
+    t = maf_team_table(uid)
+    if t is None or block_message(uid):
         return
-    try:
-        await t.thread.send(embed=maf_embed("", "The game is over. This chat goes away by itself after an hour without messages.", discord.Color.greyple()))
-    except discord.HTTPException:
-        pass
+
+    async def answer(text: str) -> None:
+        try:
+            await message.channel.send(embed=maf_embed("", text, discord.Color.greyple()))
+        except discord.HTTPException:
+            pass
+    t.no_dm.discard(uid)
+    if not t.game.is_alive(uid):
+        return await answer("💀 You're out, so you can't talk to your team any more. You can still read along.")
+    text = (message.content or "").strip()
+    if not text:
+        return await answer("I can only pass on text.")
+    now = time.monotonic()
+    if now - t.last_dm.get(uid, -10.0) < 1.0:
+        return await answer("⏳ Slow down a little. That one wasn't sent.")
+    t.last_dm[uid] = now
+    others = [u for u in t.game.mafia() if u != uid]
+    if not others:
+        return await answer("You're the last mafia member, so there's nobody to tell.")
+    got = await maf_tell_team(t, uid, f"💬 **{t.name(uid)}:** {text[:1800]}")
+    fakes = [u for u in others if maf_is_fake(u)]
+    if fakes:                       # test games: a fake teammate answers, so both directions can be checked
+        await maf_dm(t, uid, f"💬 **{t.name(fakes[0])}:** Got it! (test reply)")
+    missed = [u for u in others if u in t.no_dm]
+    if missed:
+        await answer("⚠️ " + ", ".join(f"**{t.name(u)}**" for u in missed) + " didn't get that, because their DMs are closed.")
+    if got or fakes:
+        try:
+            await message.add_reaction("✅")
+        except discord.HTTPException:
+            pass
+
+
+async def maf_close_chat(t: MafiaTable) -> None:
+    if t.team_chat:
+        await maf_tell_team(t, 0, "🏁 The game is over, so this chat is closed.")
+        t.team_chat = False
 
 
 async def maf_run(t: MafiaTable) -> None:
     """The whole game, from the first night to the winner."""
     g = t.game
     try:
-        note = await maf_open_thread(t)
+        note = await maf_open_chat(t)
         if t.room:
             missing = maf_room_missing(t.channel)
             note += "\n\n🤫 Only living players can talk here until the game ends." if not missing else (
@@ -667,7 +720,7 @@ async def maf_run(t: MafiaTable) -> None:
         maf_close(t)
         if t.room:
             await maf_unmute(t.channel_id)
-        await maf_close_thread(t)
+        await maf_close_chat(t)
 
 
 async def maf_stop(t: MafiaTable, why: str) -> None:
@@ -731,7 +784,8 @@ def maf_rules_text() -> str:
              f"🌙 **Night ({MAFIA_NIGHT}s):** special roles act in private.", f"☀️ **Day ({MAFIA_DAY}s):** see who died, then argue.",
              f"🗳️ **Vote ({MAFIA_VOTE}s):** tap a name or skip. Most votes is out, and a tie means nobody goes.\n", "**Roles**"]
     lines += [f"{emoji} **{name}**: {about}" for name, emoji, _s, about in mfa.ROLES.values()]
-    lines += ["\nWhen someone dies, their role stays secret until the game ends.", "\n**Winning**", "Town wins when every mafia member is out. The mafia win when they're at least half of who's left. The jester wins by being voted out, and that ends the game.",
+    lines += ["\n**Mafia chat**\nFrom 7 players there are at least two mafia. They talk by sending me DMs, and I pass each one to the team. Server admins can't read it. Keep DMs from server members turned on.",
+              "\nWhen someone dies, their role stays secret until the game ends.", "\n**Winning**", "Town wins when every mafia member is out. The mafia win when they're at least half of who's left. The jester wins by being voted out, and that ends the game.",
               "\n**Who's in the game**"]
     lines += [f"{a}-{b} players: {maf_setup_text(a).split(' · 🧑')[0]}" for a, b in ((5, 6), (7, 9), (10, 12), (13, 15))]
     lines.append("Everyone else is a villager.")
