@@ -2851,7 +2851,7 @@ OWNER_HELP = (
     f"`{PREFIX}addwin @user 3`, `{PREFIX}addloss @user 2`: add wins or losses (negative numbers remove them)\n"
     f"`{PREFIX}resetstats @user`: wipe their stats in this server\n"
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
-    f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`)\n"
+    f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`, `pocho_tester`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
     f"`{PREFIX}disable pocho|chess|minesweeper|4row|ttt|bs [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
@@ -3414,10 +3414,12 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             flags.set("tag_owner", True)
         elif word:
             return await say(f"❌ Use `{PREFIX}tag owner` or `{PREFIX}tag developer`.")
-        shown = "👑 [OWNER]" if flags.get("tag_owner") else "💻 [DEVELOPER]"
+        shown = (f"{emo('pocho_owner', '👑')} [OWNER]" if flags.get("tag_owner")
+                 else f"{emo('pocho_developer', '💻')} [DEVELOPER]")
         return await say(
             f"Your tag is {shown}. Switch it with `{PREFIX}tag owner` or `{PREFIX}tag developer`. "
-            f"Custom emojis: add one named `pocho_owner` (owner tag) or `pocho_developer` (developer tag) with `{PREFIX}addemoji`.")
+            f"Custom emojis, added with `{PREFIX}addemoji`: `pocho_owner` (owner tag), `pocho_developer` (developer tag), "
+            f"`pocho_tester` (tester tag). `{PREFIX}delemoji name` removes one so you can add a new image.")
 
     if command == "noprefix":
         word = rest.strip().lower()
