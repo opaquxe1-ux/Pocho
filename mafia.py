@@ -1,7 +1,7 @@
 """Mafia rules and stats (no Discord code).
 
 Flow: night -> day (talk) -> vote -> night -> ...
-  * Night: the mafia pick someone to kill (they don't know each other, so they can hit their own), a doctor heals, overdoses or
+  * Night: every mafia member kills someone (they don't know each other, so they can hit their own), a doctor heals, overdoses or
     revives someone, the detective checks someone, and the vigilante may fire one shot in the whole game. It all happens at dawn.
   * Doctors: healing the same person several nights in a row can kill them by accident. Each doctor has one revive for the
     whole game. A doctor who overdosed someone on purpose is bad at bringing back overdose victims.
@@ -22,7 +22,7 @@ from typing import Optional
 MIN_PLAYERS, MAX_PLAYERS = 5, 15
 SKIP = 0            # stands for "nobody" in votes, and for "hold fire"
 ROLES = {           # role: (name, emoji, side, what they do)
-    "mafia": ("Mafia", "🔪", "mafia", "Each night, pick someone to kill. You don't know who the other mafia are, so be careful: you can hit your own."),
+    "mafia": ("Mafia", "🔪", "mafia", "Each night, kill someone. Every mafia member gets their own kill. You don't know who the other mafia are, so be careful: you can hit your own."),
     "doctor": ("Doctor", "💉", "town", "Each night, do one thing: **heal** someone so they can't be killed, give someone a **lethal overdose**, or (once per game) **revive** someone who's out."),
     "detective": ("Detective", "🔍", "town", "Each night, check one person to learn if they are mafia. Once per game you can also make an anonymous announcement."),
     "vigilante": ("Vigilante", "🔫", "town", "You have one bullet for the whole game. Shoot someone at night, or hold your fire."),
@@ -156,14 +156,7 @@ class MafiaGame:
     def end_night(self) -> dict:
         """Everything happens at once, then it's day. Returns
         {"dead": [uids], "saved": bool, "revived": [uids], "failed": [(doctor, target)], "accidents": [(doctor, target)]}."""
-        counts: dict[int, int] = {}
-        for u in self.mafia():
-            if u in self.picks and self.picks[u] in self.alive:
-                counts[self.picks[u]] = counts.get(self.picks[u], 0) + 1
-        hits = set()                                    # knives and bullets
-        if counts:
-            top = max(counts.values())
-            hits.add(self.rng.choice([t for t, c in counts.items() if c == top]))
+        hits = {self.picks[u] for u in self.mafia() if u in self.picks}      # knives and bullets; every mafia member has their own kill
         healed, slips, doses, revives = set(), [], [], []
         for u in self.alive:
             role, target = self.roles[u], self.picks.get(u)
