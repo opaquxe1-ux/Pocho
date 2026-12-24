@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "3.9",
+        "title": "Every mafia member kills",
+        "sections": [
+            ("🔪 Mafia", [
+                "Every mafia member now has their own kill each night, instead of one kill for the whole team.",
+                "Mafia members pick how team messages reach them: in the channel, by DM or both.",
+            ]),
+        ],
+    },
+    {
         "version": "3.8",
         "title": "Mafia gets darker",
         "sections": [

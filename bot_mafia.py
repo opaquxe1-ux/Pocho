@@ -368,7 +368,7 @@ def maf_secret_embed(t: MafiaTable, uid: int, note: str = "") -> discord.Embed:
         elif chosen is not None and role != "detective":
             lines.append("\n✅ " + ("Holding your fire tonight." if chosen == mfa.SKIP else f"Tonight you picked **{t.name(chosen)}**.") + " You can still change it.")
         elif chosen is None:
-            lines.append("\n" + {"mafia": "Who dies tonight?", "doctor": "What do you do tonight? Pick one, then pick a person.", "detective": "Who do you check?",
+            lines.append("\n" + {"mafia": "Who do you kill tonight?", "doctor": "What do you do tonight? Pick one, then pick a person.", "detective": "Who do you check?",
                                  "vigilante": "Shoot someone tonight?"}[role])
     elif g.phase == "night":
         lines.append("\n😴 Nothing to do tonight. Wait for morning.")
@@ -1045,7 +1045,7 @@ def maf_rules_text() -> str:
     lines += [f"\n**The doctor**\n💉 Healing the same person several nights in a row can kill them: {risk} from the 2nd night on.\n"
               "✨ Reviving works on anyone who's out, but each doctor can only do it once per game. Picking someone who's alive doesn't use it up.\n"
               f"☠️ A doctor who overdosed someone on purpose only has a {round(100 * mfa.REVIVE_CHANCE_GUILTY)}% chance to revive overdose victims. If the town loses, they're named and shamed.",
-              "\n**The mafia**\nThey don't know each other. From 7 players they can press **Message team** in their role window to talk as \"Mafia 1\", \"Mafia 2\"... "
+              "\n**The mafia**\nEvery mafia member gets their own kill each night, so agree on different people. If two pick the same person, only that one dies. They don't know each other. From 7 players they can press **Message team** in their role window to talk as \"Mafia 1\", \"Mafia 2\"... "
               "Server admins can't see it. Each of them picks with **Get messages** if they want the messages in the channel, by DM or both, and they can write either way.",
               "\nThe host picks in the lobby if dead players' roles are shown or stay hidden.",
               "\n**Winning**", "Town wins when every mafia member is out. The mafia win when they're at least half of who's left. The jester wins by being voted out, and that ends the game.",
