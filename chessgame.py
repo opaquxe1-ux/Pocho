@@ -71,6 +71,16 @@ def normalize_san(raw: str) -> str:
     return san
 
 
+def parse_san_loose(board, san: str):
+    """A small 'b' is a pawn from the b-file first. If no pawn can do that, try it as a bishop ('be7' -> 'Be7')."""
+    try:
+        return board.parse_san(san)
+    except (chess.InvalidMoveError, chess.IllegalMoveError):
+        if san[:1] != "b" or len(san) < 3:
+            raise
+        return board.parse_san("B" + san[1:])
+
+
 def clean_move(text: str) -> str:
     """Tolerate zeros for castling, a capture colon, and a lower-case piece letter like 'nf3'."""
     t = text.strip().replace("0-0-0", "O-O-O").replace("0-0", "O-O").replace(":", "x").rstrip("!?")
@@ -176,8 +186,7 @@ class ChessGame:
                 if mv not in self.board.legal_moves:
                     raise ValueError("illegal")
             else:
-                san = normalize_san(raw)
-                mv = self.board.parse_san(san)
+                mv = parse_san_loose(self.board, normalize_san(raw))
         except chess.AmbiguousMoveError:
             raise ChessError(f"`{text}` could mean more than one piece. Add the file or rank, like `Nbd2` or `R1e2`.") from None
         except (ValueError, chess.InvalidMoveError, chess.IllegalMoveError):

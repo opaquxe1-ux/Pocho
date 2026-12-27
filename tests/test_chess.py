@@ -23,6 +23,18 @@ assert g.move(2, "e5") == "e5" and g.move(1, "nf3") == "Nf3" and g.move(2, "Nc6"
 assert g.move(1, "Bb5") == "Bb5" and g.move(2, "a6") == "a6" and g.move(1, "0-0") == "O-O"          # zero castling works
 assert g.move(2, "g8f6") == "Nf6" and g.moves[-1] == "g8f6"                                         # coordinates work
 assert g.move_list() == "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. O-O Nf6"
+# a small b: a bishop move when no b-pawn can do it, still the pawn when one can
+SMALL_B = "r1bqkb1r/pp3ppp/2n5/3ppP2/P2pn2P/R7/1PPPP1P1/1NBQKB1R b Kkq - 1 8"
+g = cg.ChessGame(1, 2, 7); g.board.set_fen(SMALL_B); assert g.move(2, "be7") == "Be7" and g.moves[-1] == "f8e7"
+g.move(1, "g3"); assert g.move(2, "bxh4") == "Bxh4"
+g = cg.ChessGame(1, 2, 7); g.board.set_fen(SMALL_B); assert g.move(2, "b6") == "b6"
+for text, want in (("bxc3", "bxc3"), ("Bxc3", "Bxc3+")):
+    g = cg.ChessGame(1, 2, 7); g.board.set_fen("8/8/8/4k3/8/2p5/1P1B4/4K3 w - - 0 1"); assert g.move(1, text) == want, text
+g = cg.ChessGame(1, 2, 7); g.board.set_fen(SMALL_B)
+for text in ("ba3", "b3", "bh8", "bxe4"):
+    try: g.move(2, text); assert text == "ba3", text
+    except cg.ChessError as e: assert "isn't a legal move" in str(e), text
+    g.board.set_fen(SMALL_B)
 long = cg.ChessGame(1, 2, 7)
 play(long, [(1, "e4"), (2, "e5"), (1, "Nf3"), (2, "Nc6"), (1, "Bb5"), (2, "a6"), (1, "Ba4"), (2, "Nf6"), (1, "O-O"), (2, "Be7"), (1, "Re1"), (2, "b5"), (1, "Bb3"), (2, "d6")])
 assert long.move_list() == "2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6"    # only the last 12 half-moves
