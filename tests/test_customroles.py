@@ -99,6 +99,35 @@ h, r = run(D, "P roles"); check("don't own" in text(r), "wearer doesn't see it")
 h, r = run(D, f"P roles <@{A}>"); check("only see your own" in text(r), "others can't look up")
 h, r = run(OWNER, f"P roles <@{A}>"); check("`x`" in text(r), "bot owner can look up")
 
+# ---- name and colour (owner and co-owner), and myid
+R = g.get_role(int(rid)); edits = []
+async def edit(reason=None, **kw):
+    edits.append(kw); R.name = kw.get("name", R.name)
+R.edit = edit
+def fresh(): bot.role_styled.clear()
+h, r = run(A, "P role color x #FF8800"); check(edits[-1]["colour"].value == 0xFF8800 and "#ff8800" in text(r), "owner recolours")
+h, r = run(A, "P role color x red"); check("Try again in" in text(r) and len(edits) == 1, "cooldown"); fresh()
+h, r = run(C, "P role colour x pink"); check(edits[-1]["colour"].value == crl.COLORS["pink"], "co-owner recolours"); fresh()
+h, r = run(A, "P role color x none"); check(edits[-1]["colour"].value == 0 and "no colour" in text(r), "colour off"); fresh()
+check(crl.parse_color("#000") == 1 and crl.parse_color("ff8800") == 0xFF8800, "black and no-hash codes")
+h, r = run(A, "P role color x sparkly"); check("don't know that colour" in text(r) and not bot.role_styled, "bad colour costs nothing")
+h, r = run(C, "P role name x Cool  myid Kids"); check(edits[-1] == {"name": "Cool myid Kids"} and bot.custom_roles.get(int(rid))["name"] == "Cool myid Kids" and bot.custom_roles.get(int(rid))["shortcut"] == "x", "co-owner renames, shortcut stays"); fresh()
+g.roles.append(Role(77, "Night Crew")); n = len(edits)
+for bad in ("Admin", "𝗔𝗱𝗺𝗶𝗻", "Head Mod", "S t a f f", "m.o.d", "@everyone", "night-crew", "x" * 51):
+    h, r = run(A, f"P role name x {bad}"); check("❌" in text(r) and len(edits) == n, f"name refused: {bad}")
+for ok in ("Modern Art", "Homeowners Club", "★ ★"): check(crl.check_member_name(ok, ["Night Crew"]) == ok, f"name fine: {ok}")
+h, r = run(D, "P role name x Mine"); check("don't manage" in text(r) and len(edits) == n, "wearers can't rename")
+h, r = run(A, "P role name x"); check("Use `" in text(r), "usage")
+h, r = run(OWNER, "P role name x Admin Pals"); check(edits[-1] == {"name": "Admin Pals"}, "bot owner may use any name"); fresh(); g.roles.pop()
+h, r = run(A, "P role MYID x"); check(R in g.members[A].roles and f"<@{A}>" in text(r), "myid gives it to yourself"); run(A, "P role myid x"); check(R not in g.members[A].roles, "and takes it off")
+h, r = run(OWNER, f"P roles myid"); check("only see" not in text(r) and "❌" not in text(r), "roles myid")
+check(bot.fill_myid("stats", "myid", 5) == "<@5>" and bot.fill_myid("share", "wine <@1> myid", 5) == "wine <@1> <@5>" and bot.fill_myid("stats", "notmyid", 5) == "notmyid", "myid is a whole word")
+check(bot.fill_myid("as", "<@1> stats myid", 5) == "<@1> stats myid" and bot.fill_myid("role", "create myid x my myid", 5) == "create <@5> x my myid", "as and create")
+bot.flags.set("noprefix", True)
+for line, want in (("role myid x", ("role", f"<@{OWNER}> x")), ("stats myid", ("stats", f"<@{OWNER}>")), ("profile myid", ("profile", f"<@{OWNER}>")), ("role color x red", ("role", "color x red")), ("role name ideas anyone", None), ("chess myid", ("chess", f"<@{OWNER}>"))):
+    check(bot.match_noprefix(msg(OWNER, line)) == want, f"no-prefix {line}: {bot.match_noprefix(msg(OWNER, line))}")
+bot.flags.set("noprefix", False)
+
 # transfer with accept button
 h, r = run(A, f"P role transfer <@{B}> x"); view = r[0]["view"]
 check(view is not None, "transfer has a view")
