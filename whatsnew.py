@@ -12,6 +12,18 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "4.0",
+        "title": "Style your own role",
+        "sections": [
+            ("🎭 Custom roles", [
+                "Role owners and co-owners can change their role's name and colour: `P role name x New Name` and `P role color x #ff8800` (colour names like `red` work too).",
+            ]),
+            ("👤 myid", [
+                "Write `myid` instead of @user or a user ID to mean yourself, in any command that takes a user. For example `P role myid x`.",
+            ]),
+        ],
+    },
+    {
         "version": "3.9",
         "title": "Every mafia member kills",
         "sections": [

@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 sys.path.insert(0, _ROOT)
 import bot
 bot.flags.set("noprefix", True)
+bot.custom_roles.data = {"roles": {"1": {"name": "t", "shortcut": "x", "owner": 1, "co": [], "wearers": []}}}   # the help says "x"
 P = str(bot.PREFIX)
 text = bot.commands_text(bot.OWNER_ID) + "\n" + bot.OWNER_HELP
 fails = 0

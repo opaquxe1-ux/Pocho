@@ -7,7 +7,9 @@ import customroles as crl
 SUPPORT_GUILD_ID = int(os.environ.get("SUPPORT_GUILD_ID", "0") or 0)
 CUSTOMROLES_PATH = os.environ.get("CUSTOMROLES_FILE", "custom_roles.json")
 custom_roles = crl.CustomRoles(CUSTOMROLES_PATH)
-ROLE_SUBCOMMANDS = {"create", "coown", "uncoown", "transfer", "purge", "delete"}
+ROLE_SUBCOMMANDS = {"create", "coown", "uncoown", "transfer", "purge", "delete", "name", "rename", "color", "colour"}
+ROLE_STYLE_SECONDS = 15   # one name or colour change per role this often
+role_styled: dict[int, float] = {}
 ROLE_LIMIT = 240          # Discord allows 250 roles in a server; stop a little early
 HEX_COLOR = re.compile(r"#([0-9a-fA-F]{6})")
 
@@ -176,10 +178,12 @@ def role_usage() -> str:
     P = PREFIX
     return (
         f"`{P}role @user x`: give the role with shortcut `x`, or take it off if they already wear it\n"
-        f"`{P}role coown @user x` / `{P}role uncoown @user x`: let them give and remove the role too (owner only)\n"
+        f"`{P}role coown @user x` / `{P}role uncoown @user x`: let them give, remove, rename and recolour the role too (owner only)\n"
+        f"`{P}role name x New Name` / `{P}role color x #ff8800`: change its name or colour (owner and co-owners). Colour names like `red` and `none` work too\n"
         f"`{P}role transfer @user x`: hand over ownership. They must press Accept\n"
         f"`{P}role purge x`: take the role off everyone. `{P}role delete x`: delete it (owner only, asks first)\n"
         f"`{P}roles`: the roles you own or co-own\n"
+        f"Write `myid` instead of @user for yourself, like `{P}role myid x`.\n"
         "Owning a role is not the same as wearing it: ownership only lets you manage it.")
 
 
@@ -197,6 +201,8 @@ async def role_prefix(message, uid: int, rest: str) -> None:
             return await role_create(message, uid, guild, rest)
         if sub in ("coown", "uncoown", "transfer"):
             return await role_manage(message, uid, guild, sub, tokens[1:])
+        if sub in ("name", "rename", "color", "colour"):
+            return await role_style(message, uid, guild, "name" if sub in ("name", "rename") else "color", rest)
         if sub in ("purge", "delete"):
             return await role_purge_delete(message, uid, guild, sub, tokens[1:])
         return await role_wear(message, uid, guild, tokens)
@@ -262,20 +268,52 @@ async def role_wear(message, uid: int, guild: discord.Guild, tokens: list[str]) 
         await crole_send(message, f"➕ Gave {role.mention} to <@{target}>.")
 
 
+async def role_style(message, uid: int, guild: discord.Guild, what: str, rest: str) -> None:
+    """`P role name x New Name` and `P role color x #ff8800`, for owners and co-owners. The shortcut never changes."""
+    parts = rest.split(None, 2)
+    if len(parts) < 3:
+        example = "New Name" if what == "name" else "#ff8800"
+        raise crl.RoleError(f"Use `{PREFIX}role {what} shortcut {example}`.")
+    role_id, entry, _lvl = crole_resolve(uid, parts[1])
+    role = guild.get_role(role_id)
+    if role is None:
+        raise crl.RoleError("That role no longer exists in the server.")
+    if what == "name":
+        name = crl.clean_name(parts[2]) if uid == OWNER_ID else crl.check_member_name(parts[2], [r.name for r in guild.roles if r.id != role_id])
+        change = {"name": name}
+    else:
+        value = crl.parse_color(parts[2])
+        change = {"colour": discord.Color(value)}
+    wait = ROLE_STYLE_SECONDS - (time.monotonic() - role_styled.get(role_id, -1000.0))
+    if wait > 0:
+        raise crl.RoleError(f"That role was just changed. Try again in {int(wait) + 1} seconds.")
+    role_styled[role_id] = time.monotonic()
+    try:
+        await role.edit(**change, reason=f"Custom role {what} changed by {message.author}")
+    except discord.HTTPException:
+        role_styled.pop(role_id, None)
+        raise
+    if what == "name":
+        old = entry["name"]
+        custom_roles.set_name(role_id, name)
+        return await crole_send(message, f"✏️ Renamed **{old}** to {role.mention}. The shortcut is still `{entry['shortcut']}`.")
+    await crole_send(message, f"🎨 {role.mention} " + (f"is now `#{value:06x}`." if value else "has no colour now."))
+
+
 async def role_manage(message, uid: int, guild: discord.Guild, sub: str, tokens: list[str]) -> None:
     if len(tokens) < 2 or parse_user(tokens[0]) is None:
         raise crl.RoleError(f"Use `{PREFIX}role {sub} @user shortcut`.")
     target = parse_user(tokens[0])
     role_id, entry, lvl = crole_resolve(uid, tokens[1])
     if lvl == "co":
-        raise crl.RoleError("Only the owner of a role can do that. Co-owners can give and remove it.")
+        raise crl.RoleError("Only the owner of a role can do that. Co-owners can give and remove it, and change its name and colour.")
     role = guild.get_role(role_id)
     label = role.mention if role else f"**{entry['name']}**"
     if await crole_member(guild, target) is None:
         raise crl.RoleError("That person isn't in the support server.")
     if sub == "coown":
         added = custom_roles.add_coowner(role_id, target)
-        text = (f"🤝 <@{target}> is now a co-owner of {label}. They can give and remove it, not more."
+        text = (f"🤝 <@{target}> is now a co-owner of {label}. They can give and remove it, and change its name and colour."
                 if added else f"<@{target}> is already a co-owner of {label}.")
         return await crole_send(message, text)
     if sub == "uncoown":

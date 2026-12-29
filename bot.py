@@ -2644,6 +2644,17 @@ async def send_public(message: discord.Message, text: str) -> None:
         pass
 
 
+MYID = re.compile(r"(?<!\S)myid(?!\S)", re.IGNORECASE)
+
+
+def fill_myid(command: str, rest: str, uid: int) -> str:
+    """`myid` works anywhere a command takes @user or a user ID, and means the person writing."""
+    first = rest.split()[0].lower() if rest.split() else ""
+    if command == "as" or (command == "role" and first in ("name", "rename")):
+        return rest             # `P as @user stats myid` means them; a role may be named anything
+    return MYID.sub(f"<@{uid}>", rest, count=1 if command == "role" and first == "create" else 0)
+
+
 def parse_user(text: str) -> Optional[int]:
     """'<@123>', '<@!123>' or '123456789012345678' -> the user id."""
     m = USER_TOKEN.fullmatch(text.strip())
@@ -2799,7 +2810,8 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}puzzle`: today's chess puzzle (mate in 2). Answer with the button so nobody sees it. `{P}puzzle top`: today's solvers and the all-time board\n"
         "\n**🎭 Custom roles (support server only, `x` is the role's shortcut)**\n"
         f"`{P}role @user x`: give the role, or take it off if they already wear it\n"
-        f"`{P}role coown @user x`, `{P}role uncoown @user x`: add or remove a co-owner (they can give and remove the role)\n"
+        f"`{P}role coown @user x`, `{P}role uncoown @user x`: add or remove a co-owner (they can give, remove, rename and recolour the role)\n"
+        f"`{P}role name x New Name`, `{P}role color x #ff8800`: change its name or colour (owner and co-owners)\n"
         f"`{P}role transfer @user x`: hand over ownership (they press Accept)\n"
         f"`{P}role purge x`: take the role off everyone. `{P}role delete x`: delete the role (both ask first, owner only)\n"
         f"`{P}role create @owner x Role Name #ff8800`: make a role (bot owner only)\n"
@@ -2808,6 +2820,8 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         "\n**🏷️ Tags**\n"
         f"`{P}tag`: see the tags your support server roles give you\n"
         f"`{P}tag <name>`: show one of them. `{P}tag none` hides your tag, `{P}tag auto` goes back to your highest role's\n"
+        "\n**👤 Yourself**\n"
+        f"Write `myid` instead of @user in any command to mean yourself, like `{P}role myid x`\n"
         "\n**⚙️ Server settings**\n"
         f"`{P}ms settings`: chording and chord flagging. `{P}chess timed settings`: your timed chess settings\n"
         f"`{P}disable pocho|chess|minesweeper|4row|ttt|bs|mafia [#channel ...]`, `{P}enable ...`: server admins turn a game off or on. `{P}disabled` lists what's off\n"
@@ -3668,7 +3682,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     if not parts:
         return None
     command = parts[0].lower()
-    rest = parts[1].strip() if len(parts) > 1 else ""
+    rest = fill_myid(command, parts[1].strip(), message.author.id) if len(parts) > 1 else ""
     if command not in PREFIX_COMMANDS | OWNER_COMMANDS | EMOJI_COMMANDS:
         return None
     if rest and command not in NOPREFIX_WITH_ARGS and command not in EMOJI_COMMANDS:
@@ -3712,6 +3726,10 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "puzzle me this" is just chat
     if command == "role" and not (rest and (rest.split()[0].lower() in ROLE_SUBCOMMANDS or USER_TOKEN.fullmatch(rest.split()[0]))):
         return None   # "role models are great" is just chat
+    if command == "role" and rest.split()[0].lower() in ("name", "rename", "color", "colour") and not (
+        len(rest.split()) > 2 and custom_roles.find_any(rest.split()[1])
+    ):
+        return None   # "role name ideas anyone" is just chat
     if command == "roles" and rest and not USER_TOKEN.fullmatch(rest.split()[0]):
         return None   # "roles are fun" is just chat
     if command == "tag" and rest and rest.lower() not in ("owner", "developer", "dev", "none", "auto") and rest.lower() not in role_tags.tags:
@@ -3764,8 +3782,8 @@ async def handle_prefix(message: discord.Message) -> bool:
     parsed = match_command(message, gid) or match_noprefix(message)
     if parsed is None:
         return False
-    command, rest = parsed
     uid = message.author.id
+    command, rest = parsed[0], fill_myid(parsed[0], parsed[1], uid)
     if command in EMOJI_COMMANDS and uid != OWNER_ID and not roles.has("emojis", uid):
         await reply_temp(message, "❌ You don't have permission to add emojis.")
         return True
