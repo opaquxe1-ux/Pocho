@@ -156,7 +156,7 @@ async def top_slash(interaction: discord.Interaction, period: str, game: Optiona
 async def profile_slash(interaction: discord.Interaction, user: Optional[discord.User] = None):
     target = user or interaction.user
     await interaction.response.defer()
-    await profile_send(interaction.followup.send, interaction.guild_id or 0, target.id, target.display_name)
+    await profile_send(interaction.followup.send, interaction.guild_id or 0, target.id, target.display_name, target)
 
 
 @app_commands.command(name="puzzle", description="Today's chess puzzle (mate in 2), answered privately")

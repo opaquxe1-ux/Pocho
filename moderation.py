@@ -132,9 +132,9 @@ class Blocklist:
 
 
 class Roles:
-    """Roles the owner hands out. "emojis" may add emojis; "tester" is just a badge."""
+    """Roles the owner hands out. "emojis" may add emojis; "tester" is just a badge; "profiles" may remove people's profile pictures."""
 
-    NAMES = ("emojis", "tester")
+    NAMES = ("emojis", "tester", "profiles")
 
     def __init__(self, path: str):
         self.path = path

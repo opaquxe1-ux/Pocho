@@ -26,6 +26,8 @@ Environment variables:
   GAMELOG_FILE   (optional) finished games kept for history and replays (default game_log.json)
   SUPPORT_GUILD_ID (optional) The support server's ID. Custom roles (`P role`) only work there; empty turns them off
   MAFIA_STATS_FILE (optional) Mafia results (default mafia_stats.json)
+  PROFILES_FILE  (optional) How each player's profile looks (default profiles.json)
+  PROFILE_DIR    (optional) Folder for uploaded profile pictures (default profile_pictures)
   MAFIA_ROOMS_FILE (optional) Each server's Mafia channel and who is muted there (default mafia_rooms.json)
   MAFIA_NIGHT_SECONDS, MAFIA_DAY_SECONDS, MAFIA_VOTE_SECONDS (optional) Mafia timers (default 45, 120, 45)
   ROLETAGS_FILE (optional) Role-based tags and who chose which (default role_tags.json)
@@ -111,6 +113,7 @@ HISTORY_PATH = os.environ.get("HISTORY_FILE", "game_history.jsonl")
 RATINGS_PATH = os.environ.get("RATINGS_FILE", "ratings.json")
 PREFIXES_PATH = os.environ.get("PREFIXES_FILE", "prefixes.json")
 FLAGS_PATH = os.environ.get("FLAGS_FILE", "flags.json")
+PROFILES_PATH = os.environ.get("PROFILES_FILE", "profiles.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
 RESTART_PATH = os.environ.get("RESTART_FILE", "restart.json")
 WHATSNEW_PATH = os.environ.get("WHATSNEW_FILE", "whatsnew_seen.json")
@@ -142,7 +145,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"), os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"),
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"), os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"), PROFILES_PATH,
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -1449,6 +1452,7 @@ async def backup_loop() -> None:
     while True:
         try:
             names = await asyncio.to_thread(backup.backup_sync)
+            names += await asyncio.to_thread(backup_profile_pictures)
             if names:
                 print("Backed up:", ", ".join(names))
         except BackupError as err:
@@ -2802,7 +2806,9 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         "\n**🏆 Fun & profile**\n"
         f"`{P}winemoji 🦊`: the emoji your boards fill with after a win (`{P}winemoji ms|chess|4row 🦊` for one game, `random` resets)\n"
         f"`{P}winemoji list`, `{P}winemoji <name>`: community victory emojis. `{P}winemoji submit <custom emoji> name`: suggest one (the owner approves it)\n"
-        f"`{P}profile` (or `{P}profile @user`): a picture card with your results in every game\n"
+        f"`{P}profile` (or `{P}profile @user`): a picture with your results, badges and rank\n"
+        f"`{P}profile edit`: change its background, colours and more. `{P}profile help` lists every option\n"
+        f"`{P}profile background`, `{P}profile icon`: use your own picture (attach it to the message)\n"
         f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
         "\n**🎨 Cosmetics**\n"
         f"`{P}inv`: your cosmetics. `{P}equip chess galaxy` / `{P}unequip chess`: wear or remove one. `{P}owned`: what you own. Owners and co-owners also have `{P}share`, `{P}unshare`, `{P}purge`, `{P}access`\n"
@@ -2913,6 +2919,8 @@ OWNER_HELP = (
     f"`{PREFIX}addemoji name`: attach an image (or paste a custom emoji) to add it to the bot\n"
     f"`{PREFIX}emojis`: list the bot's emojis, `{PREFIX}delemoji name` removes one\n"
     f"`{PREFIX}give @user emojis`: let them add emojis (`{PREFIX}take @user emojis` removes it)\n"
+    f"`{PREFIX}give @user profiles`, `{PREFIX}take @user profiles`: let someone remove bad profile pictures\n"
+    f"`{PREFIX}profile clear @user`: remove their uploaded pictures. `{PREFIX}profile block @user` also stops new ones, `{PREFIX}profile unblock @user` undoes that\n"
     f"`{PREFIX}make @user tester`: give them the TESTER badge (`{PREFIX}unmake @user tester` removes it)\n"
     f"`{PREFIX}as @user play red 5`: run any normal command as that player (their hand is sent to you)\n"
     f"`{PREFIX}addwin @user 3`, `{PREFIX}addloss @user 2`: add wins or losses (negative numbers remove them)\n"
@@ -3537,6 +3545,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
     if command == "backup":
         try:
             names = await asyncio.to_thread(backup.backup_sync, True)
+            names += await asyncio.to_thread(backup_profile_pictures)
         except BackupError as err:
             return await say(f"❌ {err}")
         return await say(f"✅ Backed up: {', '.join(names) if names else 'nothing to back up yet'}.")
@@ -3563,6 +3572,11 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         if command in ("give", "take", "make", "unmake"):
             role = tokens[1].lower().rstrip("s") if len(tokens) > 1 else ""
             valid = {"give": "emoji", "take": "emoji", "make": "tester", "unmake": "tester"}[command]
+            if command in ("give", "take") and role == "profile":
+                changed = roles.add("profiles", target) if command == "give" else roles.remove("profiles", target)
+                if command == "give":
+                    return await say(f"✅ <@{target}> can now remove people's profile pictures (`{PREFIX}profile clear @user`, `block`, `unblock`)." if changed else f"<@{target}> already has that.")
+                return await say(f"✅ <@{target}> can't moderate profiles anymore." if changed else f"<@{target}> doesn't have that.")
             if role != valid:
                 example = {"give": "emojis", "take": "emojis", "make": "tester", "unmake": "tester"}[command]
                 return await say(f"❌ Use `{PREFIX}{command} @user {example}`.")
@@ -3720,7 +3734,7 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "share the news" is just chat
     if command == "start" and rest and rest.lower() != "bot":
         return None   # "start the game" is just chat
-    if command == "profile" and rest and not (USER_TOKEN.fullmatch(rest.split()[0]) and len(rest.split()) == 1):
+    if command == "profile" and rest and not (USER_TOKEN.fullmatch(rest.split()[0]) and len(rest.split()) == 1) and not profile_words_ok(rest.lower().split(), bool(message.attachments)):
         return None   # "profile pics are nice" is just chat
     if command == "puzzle" and rest and rest.lower() not in ("top", "lb", "leaderboard", "board", "boards"):
         return None   # "puzzle me this" is just chat
