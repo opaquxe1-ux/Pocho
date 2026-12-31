@@ -19,7 +19,134 @@ profile_uploaded: dict[int, float] = {}
 PROFILE_PART_NAMES = {"outline": "Outlines", "name": "Name", "title": "Title", "text": "Game names and details", "numbers": "Win counts", "panels": "Panels"}
 PROFILE_PART_ALIASES = {"outlines": "outline", "border": "outline", "borders": "outline", "number": "numbers", "wins": "numbers", "panel": "panels", "stats": "text"}
 PROFILE_DRAWING = 2         # raise this when the drawing changes, so old finished cards aren't reused
-PROFILE_WORDS = {"edit", "background", "bg", "icon", "title", "color", "colour", "colors", "colours", "opacity", "box", "reset", "help", "clear", "block", "unblock"}
+PROFILE_WORDS = {"edit", "background", "bg", "icon", "title", "color", "colour", "colors", "colours", "opacity", "box", "reset", "help", "clear", "block", "unblock",
+                 "new", "list", "use", "switch", "rename", "delete", "prices"}
+
+
+PROFILE_PRICES = {"new": 3000, "edit": 1000, "gif": 2000}      # P coins, only while `P profile prices on`
+PROFILE_FREE = 2 * 3600         # seconds of free changes after making a custom profile
+PROFILE_EDIT = 30 * 60          # seconds that one payment opens
+
+
+# ---------------- what custom profiles cost
+class ProfileCost(Exception):
+    """This needs P coins first. kind: "new", "edit" or "gif"."""
+
+    def __init__(self, kind: str):
+        super().__init__(kind)
+        self.kind = kind
+
+
+def profile_charging() -> bool:
+    return flags.get("profile_prices")
+
+
+def profile_need(uid: int, upload: bool = False) -> Optional[str]:
+    """What has to be paid before the profile in use can be changed, or None."""
+    now = profile_store.active(uid)
+    if not profile_charging():
+        return None
+    if not now["custom"]:
+        return "new" if upload else None        # uploads only go on custom profiles
+    return None if now["until"] > time.time() else "edit"
+
+
+def profile_full_text() -> str:
+    return f"You already have {profilestore.MAX_CUSTOM} custom profiles, which is the most. Delete one with `{PREFIX}profile delete <name>`."
+
+
+def profile_pay(uid: int, kind: str, name: str = "", copy: bool = False) -> Optional[str]:
+    """Take the P coins and hand over what they pay for. Returns an error text, or None."""
+    if kind == "new" and profile_store.full(uid):
+        return profile_full_text()
+    if kind != "new" and (not profile_store.active(uid)["custom"] or (profile_need(uid) is None if kind == "edit" else profile_store.active(uid)["gif"])):
+        return None                     # already paid, or they switched to the normal profile meanwhile
+    if profile_charging() and not coins.spend(uid, PROFILE_PRICES[kind]):
+        return f"That costs {coin_text(PROFILE_PRICES[kind])} and you have {coin_text(coins.balance(uid))}. `{PREFIX}coins help` tells you how to earn more."
+    if kind == "new":
+        profile_store.create(uid, name, PROFILE_FREE, copy)
+    elif kind == "edit":
+        profile_store.change_active(uid, until=time.time() + PROFILE_EDIT)
+    else:
+        profile_store.change_active(uid, gif=True)
+    return None
+
+
+def profile_time_text(uid: int) -> str:
+    """How long changes are free, for the profile in use."""
+    now = profile_store.active(uid)
+    if not now["custom"] or not profile_charging():
+        return ""
+    return f"Changes are free until <t:{int(now['until'])}:t>." if now["until"] > time.time() else f"Changes cost {coin_text(PROFILE_PRICES['edit'])}."
+
+
+class ProfilePayView(GuardedView):
+    """Asks before taking P coins, then carries on with what they wanted."""
+
+    def __init__(self, uid: int, kind: str, name: str, copy: bool, then):
+        super().__init__(timeout=120)
+        self.uid, self.kind, self.name, self.copy, self.then, self.message = uid, kind, name, copy, then, None
+        self.profile = profile_store.active(uid)["id"]
+        self.pay.label = f"Pay {PROFILE_PRICES[kind]:,}"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != self.uid:
+            await interaction.response.send_message(embed=profile_embed("This isn't your payment.", "bad"), ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Pay", style=discord.ButtonStyle.success)
+    async def pay(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.is_finished():
+            return
+        self.stop()             # before anything else, so a double tap can't pay twice
+        if profile_store.active(self.uid)["id"] != self.profile:
+            error = "You switched to another profile, so nothing was paid. Try again."
+        else:
+            error = profile_pay(self.uid, self.kind, self.name, self.copy)
+        text = f"❌ {error}" if error else {
+            "new": f"✅ **{discord.utils.escape_markdown(profile_store.active(self.uid)['name'])}** is yours. {profile_time_text(self.uid)}",
+            "edit": f"✅ Unlocked. {profile_time_text(self.uid)}", "gif": "✅ This profile can have moving pictures now."}[self.kind]
+        await interaction.response.edit_message(embed=profile_embed(text, "bad" if error else "ok"), view=None)
+        if not error:
+            await self.then()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(embed=profile_embed("Cancelled. Nothing was paid."), view=None)
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            try:
+                await self.message.edit(embed=profile_embed("Nobody pressed Pay in time, so nothing was paid."), view=None)
+            except discord.HTTPException:
+                pass
+
+
+async def profile_ask(send, uid: int, kind: str, then, name: str = "", copy: bool = False) -> None:
+    """Show the price with a Pay button. `then` runs after paying. While prices are off it all just happens."""
+    async def say(text: str, bad: bool = False, **kwargs):
+        return await send(embed=profile_embed(text, "bad" if bad else "info"), allowed_mentions=NO_PINGS, **kwargs)
+    if not profile_charging():
+        error = profile_pay(uid, kind, name, copy)
+        if error:
+            return await say(f"❌ {error}", True) and None
+        return await then()
+    if kind == "new" and profile_store.full(uid):
+        return await say(f"❌ {profile_full_text()}", True) and None
+    price, have = PROFILE_PRICES[kind], coins.balance(uid)
+    now = discord.utils.escape_markdown(profile_store.active(uid)["name"])
+    text = {"new": f"A new custom profile costs {coin_text(price)}. You can change it for free for the first {PROFILE_FREE // 3600} hours. "
+                   f"After that, {PROFILE_EDIT // 60} minutes of changes cost {coin_text(PROFILE_PRICES['edit'])}.",
+            "edit": f"The free time for **{now}** is over. {coin_text(price)} lets you change everything on it for {PROFILE_EDIT // 60} minutes.",
+            "gif": f"Moving pictures cost {coin_text(price)} extra, once for **{now}**."}[kind] + f"\n\nYou have {coin_text(have)}."
+    if have < price:
+        return await say(f"{text} You need {price - have:,} more.", True) and None
+    view = ProfilePayView(uid, kind, name, copy, then)
+    view.message = await say(text, view=view)
 
 
 # ---------------- what the card says
@@ -188,7 +315,8 @@ def profile_help_text() -> str:
             f"`{P}profile color outline #ff8800`: parts are {', '.join(f'`{k}`' for k in profilecard.PARTS)}. Names like `red` work, and `default` undoes it\n"
             f"`{P}profile opacity 40`: how solid the panels are, 0 to 100\n"
             f"`{P}profile box on` or `off`: your name and title in a box or not\n"
-            f"`{P}profile reset`: back to normal")
+            f"`{P}profile reset`: back to normal\n"
+            f"`{P}profile new My name`, `{P}profile list`, `{P}profile use My name`: have several profiles and switch between them")
 
 
 class ProfileColorModal(discord.ui.Modal, title="Pick a colour"):
@@ -199,6 +327,8 @@ class ProfileColorModal(discord.ui.Modal, title="Pick a colour"):
         self.view_, self.part = view, part
 
     async def on_submit(self, interaction: discord.Interaction):
+        if await self.view_.locked(interaction):
+            return
         error = profile_set_color(self.view_.uid, self.part, str(self.text.value))
         if error:
             return await interaction.response.send_message(embed=profile_embed(f"❌ {error}", "bad"), ephemeral=True)
@@ -211,6 +341,7 @@ class ProfileEditView(GuardedView):
     def __init__(self, uid: int, guild_id: int, name: str, user=None):
         super().__init__(timeout=600)
         self.uid, self.guild_id, self.name, self.user, self.message = uid, guild_id, name, user, None
+        self.profile = profile_store.active(uid)["id"]
         self.build()
 
     def build(self) -> None:
@@ -245,13 +376,29 @@ class ProfileEditView(GuardedView):
         s = discord.ui.Select(placeholder=placeholder, options=options, row=row)
 
         async def picked(interaction: discord.Interaction):
-            await callback(interaction, s.values[0])
+            if not await self.locked(interaction):
+                await callback(interaction, s.values[0])
         s.callback = picked
         self.add_item(s)
 
+    async def locked(self, interaction: discord.Interaction) -> bool:
+        """Says so when the profile this menu was opened for can't be changed any more."""
+        if profile_store.active(self.uid)["id"] != self.profile:
+            text = "You switched to another profile."
+        elif profile_need(self.uid):
+            text = "Your time for changes is over."
+        else:
+            return False
+        await interaction.response.send_message(embed=profile_embed(f"{text} Open a new menu with `{PREFIX}profile edit`.", "bad"), ephemeral=True)
+        return True
+
     def _button(self, label, callback, style=discord.ButtonStyle.secondary) -> None:
         b = discord.ui.Button(label=label, style=style, row=2)
-        b.callback = callback
+
+        async def pressed(interaction: discord.Interaction):
+            if not await self.locked(interaction):
+                await callback(interaction)
+        b.callback = pressed
         self.add_item(b)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -335,6 +482,9 @@ async def profile_upload(uid: int, kind: str, attachment) -> Optional[str]:
     """Take an attached picture as the background ("bg") or icon. Returns an error text, or None."""
     if uid in profile_store.blocked:
         return "You can't upload profile pictures any more. Built-in backgrounds and colours still work."
+    custom = profile_store.active(uid)["custom"]
+    if not custom and profile_store.full(uid):
+        return f"Your own pictures go on a custom profile. Switch to one with `{PREFIX}profile list` first."
     if attachment.size > PROFILE_UPLOAD_BYTES:
         return "That file is too big. The limit is 10 MB."
     wait = PROFILE_UPLOAD_SECONDS - (time.monotonic() - profile_uploaded.get(uid, -1000.0))
@@ -345,10 +495,20 @@ async def profile_upload(uid: int, kind: str, attachment) -> Optional[str]:
         data = await attachment.read()
         async with profile_lock:
             small = await asyncio.to_thread(profilecard.prepare_background if kind == "bg" else profilecard.prepare_icon, data)
+        need = profile_need(uid, True)
+        if need:                                # something changed while the picture was loading
+            raise ProfileCost(need)
+        if not profile_store.active(uid)["custom"]:
+            profile_store.create(uid, "", PROFILE_FREE, copy=True)
+        if profilecard.is_animated(small) and profile_charging() and not profile_store.active(uid)["gif"]:
+            raise ProfileCost("gif")
         profile_store.put_picture(uid, kind, small)
         if kind == "icon":
             profile_store.set(uid, shop_icon=None)
         return None
+    except ProfileCost:
+        profile_uploaded.pop(uid, None)     # it's tried again after paying
+        raise
     except profilecard.PictureError as err:
         error = str(err)
     except discord.HTTPException:
@@ -364,6 +524,10 @@ async def profile_change(message, uid: int, words: list[str]) -> Optional[str]:
     """`P profile <something>`: change one thing. Returns an error text, or None when the look changed."""
     P, word, arg = PREFIX, words[0].lower(), words[1].lower() if len(words) > 1 else ""
     files = list(getattr(message, "attachments", None) or [])
+    upload = bool(files) and word in ("background", "bg", "icon")
+    need = None if upload and uid in profile_store.blocked else profile_need(uid, upload)
+    if need:
+        raise ProfileCost(need)
     if word in ("background", "bg"):
         if files:
             return await profile_upload(uid, "bg", files[0])
@@ -427,8 +591,12 @@ async def profile_change(message, uid: int, words: list[str]) -> Optional[str]:
 def profile_words_ok(words: list[str], has_file: bool) -> bool:
     """Is this really a profile command? For no-prefix mode, where "profile pics are nice" is just chat."""
     word, n = words[0], len(words)
-    if word in ("edit", "reset", "help"):
+    if word in ("edit", "reset", "help", "list"):
         return n == 1
+    if word in ("new", "use", "switch", "rename", "delete"):
+        return n <= 3 and (n > 1 or word == "new")
+    if word == "prices":
+        return n == 1 or n == 2 and words[1] in ("on", "off")
     if word in ("background", "bg", "icon", "title") and n > 1:
         found = sa.find(" ".join(words[1:]))
         if found and found[0] == {"bg": "background"}.get(word, word) or word == "title" and n == 2 and words[1] == "default":
@@ -455,11 +623,175 @@ async def profile_moderate(message, uid: int, words: list[str]) -> None:
         return await say("❌ You can't do that to the bot owner.", "bad")
     if word == "unblock":
         return await say(f"✅ <@{target}> can upload profile pictures again." if profile_store.block(target, False) else f"<@{target}> isn't blocked.")
-    gone = [label for kind, label in (("bg", "background"), ("icon", "icon")) if profile_store.remove_picture(target, kind)]
+    gone = [label for kind, label in (("bg", "background"), ("icon", "icon")) if profile_store.remove_everywhere(target, kind)]
     text = f"🧹 Removed <@{target}>'s uploaded {' and '.join(gone)}." if gone else f"<@{target}> has no uploaded pictures."
     if word == "block":
         text += "\n🚫 They can't upload any more." if profile_store.block(target, True) else "\nThey were already blocked."
     await say(text)
+
+
+def profile_clean_name(text: str) -> str:
+    """A profile's name from what someone typed: one line, at most 20 letters, no pings or custom emojis."""
+    return " ".join(re.sub(r"<[^>]*>|[`@#*_~|<>]", "", text).split())[:20].strip()
+
+
+def profile_list_text(uid: int) -> str:
+    rows, paying = profile_store.profiles(uid), profile_charging()
+    lines = []
+    for p in rows:
+        state = "" if not p["custom"] or not paying else f", free changes until <t:{int(p['until'])}:t>" if p["until"] > time.time() else ", locked"
+        lines.append(f"{'✅' if p['active'] else '▫️'} **{discord.utils.escape_markdown(p['name'])}**{state}")
+    price = f" for {coin_text(PROFILE_PRICES['new'])}" if paying else ""
+    return ("\n".join(lines) + f"\n\nYou have {len(rows) - 1} of {profilestore.MAX_CUSTOM} custom profiles. They're all kept, and switching is free.\n"
+            f"`{PREFIX}profile new My name` makes one{price}. `{PREFIX}profile rename` and `{PREFIX}profile delete` change or remove them.")
+
+
+class ProfileListView(GuardedView):
+    """`P profile list`: switch between your profiles."""
+
+    def __init__(self, uid: int, guild_id: int, name: str, user, send):
+        super().__init__(timeout=300)
+        self.uid, self.guild_id, self.name, self.user, self.send, self.message = uid, guild_id, name, user, send, None
+        self.build()
+
+    def build(self) -> None:
+        self.clear_items()
+        s = discord.ui.Select(placeholder="Switch profile", options=[discord.SelectOption(label=p["name"], value=p["id"], default=p["active"]) for p in profile_store.profiles(self.uid)])
+
+        async def picked(interaction: discord.Interaction):
+            profile_store.switch(self.uid, s.values[0])
+            await interaction.response.defer()
+            await self.redraw(interaction.edit_original_response)
+        s.callback = picked
+        self.add_item(s)
+        b = discord.ui.Button(label="New profile", style=discord.ButtonStyle.success, disabled=profile_store.full(self.uid))
+
+        async def new(interaction: discord.Interaction):
+            await interaction.response.defer()
+
+            async def then():
+                if self.message is not None:
+                    await self.redraw(self.message.edit)
+            await profile_ask(self.send, self.uid, "new", then)
+        b.callback = new
+        self.add_item(b)
+
+    async def page(self) -> tuple[discord.Embed, discord.File]:
+        e = profile_embed(profile_list_text(self.uid))
+        file = profile_file(await profile_png(self.guild_id, self.uid, self.name, self.user, still=True))
+        e.set_image(url=f"attachment://{file.filename}")
+        return e, file
+
+    async def redraw(self, edit) -> None:
+        self.build()
+        e, file = await self.page()
+        await edit(embed=e, attachments=[file], view=self)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != self.uid:
+            await interaction.response.send_message(embed=profile_embed(f"These aren't your profiles. See yours with `{PREFIX}profile list`.", "bad"), ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+
+class ProfileDeleteView(GuardedView):
+    def __init__(self, uid: int, which: dict):
+        super().__init__(timeout=60)
+        self.uid, self.which = uid, which
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != self.uid:
+            await interaction.response.send_message(embed=profile_embed("This isn't your profile.", "bad"), ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Delete it", style=discord.ButtonStyle.danger)
+    async def yes(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        gone = profile_store.delete(self.uid, self.which["id"])
+        await interaction.response.edit_message(embed=profile_embed(f"🗑️ **{self.which['name']}** is deleted." if gone else "It was already gone."), view=None)
+
+    @discord.ui.button(label="Keep it", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(embed=profile_embed("Nothing was deleted."), view=None)
+
+
+def profile_prices_text() -> str:
+    p = PROFILE_PRICES
+    return (("Custom profiles cost P coins." if profile_charging() else "Custom profiles are **free** right now. These prices aren't on yet:") +
+            f"\n\n**New custom profile:** {coin_text(p['new'])}, with {PROFILE_FREE // 3600} hours of free changes\n**Changing it later:** {coin_text(p['edit'])} for {PROFILE_EDIT // 60} minutes\n"
+            f"**Moving pictures:** {coin_text(p['gif'])}, once for each profile\n\n"
+            "Free: your normal profile with its colours, built-in backgrounds and things from the shop, and switching between profiles.")
+
+
+async def profile_manage(message, uid: int, words: list[str]) -> bool:
+    """new, list, use, rename, delete and prices. True when the card should be shown afterwards."""
+    async def say(text: str, kind: str = "info", **kwargs):
+        return await message.channel.send(embed=profile_embed(text, kind), allowed_mentions=NO_PINGS, **kwargs)
+    word, text, P = words[0].lower(), profile_clean_name(" ".join(words[1:])), PREFIX
+    guild, gid = message.guild, getattr(message.guild, "id", 0)
+    if word == "prices":
+        on = {"on": True, "off": False}.get(text.lower())
+        if on is not None:
+            if uid != OWNER_ID:
+                await say("hahahahaha loser", "bad")
+                return False
+            flags.set("profile_prices", on)
+        await say(("✅ Prices are on now.\n\n" if on else "✅ Prices are off now.\n\n" if on is False else "") + profile_prices_text())
+        return False
+    if word == "list":
+        user = await profile_user(guild, uid, message.author)
+        name = getattr(user, "display_name", None)
+        view = ProfileListView(uid, gid, name if isinstance(name, str) else await profile_name(guild, uid), user, message.channel.send)
+        e, file = await view.page()
+        view.message = await message.channel.send(embed=e, file=file, view=view, allowed_mentions=NO_PINGS)
+        return False
+    if word == "new":
+        if text and profile_store.find(uid, text):
+            await say("❌ You already have a profile with that name.", "bad")
+            return False
+
+        async def then():
+            await say(f"This is **{profile_store.active(uid)['name']}**, and it's in use now. Style it with `{P}profile edit`, or send `{P}profile background` with a picture. {profile_time_text(uid)}", "ok")
+            await profile_prefix(message, uid, "")
+        await profile_ask(message.channel.send, uid, "new", then, text)
+        return False
+    if word == "rename":
+        now, other = profile_store.active(uid), profile_store.find(uid, text) if text else None
+        if not now["custom"]:
+            await say(f"❌ The normal profile keeps its name. Switch to a custom one with `{P}profile list` first.", "bad")
+        elif not text:
+            await say(f"❌ Use `{P}profile rename My new name`. It renames the profile you're using now, **{now['name']}**.", "bad")
+        elif other and other["id"] != now["id"]:
+            await say("❌ You already have a profile with that name.", "bad")
+        else:
+            profile_store.change_active(uid, name=text)
+            await say(f"✅ **{now['name']}** is called **{text}** now.", "ok")
+        return False
+    which = profile_store.find(uid, text) if text else None
+    if which is None:
+        await say(f"❌ Say which one: {', '.join('`' + p['name'] + '`' for p in profile_store.profiles(uid))}. Like `{P}profile {word} {profile_store.profiles(uid)[-1]['name']}`.", "bad")
+        return False
+    if word == "delete":
+        if not which["custom"]:
+            await say(f"❌ The normal profile can't be deleted. `{P}profile reset` clears it.", "bad")
+        else:
+            await say(f"Delete **{which['name']}** and its pictures? You can't undo this, and you don't get P coins back.", view=ProfileDeleteView(uid, which))
+        return False
+    profile_store.switch(uid, which["id"])
+    return True
 
 
 async def profile_prefix(message, uid: int, rest: str) -> None:
@@ -472,8 +804,18 @@ async def profile_prefix(message, uid: int, rest: str) -> None:
         return await message.channel.send(embed=profile_embed(profile_help_text()), allowed_mentions=NO_PINGS) and None
     if word in ("clear", "block", "unblock"):
         return await profile_moderate(message, uid, words)
-    if word in PROFILE_WORDS and word != "edit":
-        error = await profile_change(message, uid, words)
+    if word in ("new", "list", "use", "switch", "rename", "delete", "prices"):
+        if not await profile_manage(message, uid, words):
+            return
+    elif word in PROFILE_WORDS:
+        async def again():
+            await profile_prefix(message, uid, rest)
+        try:
+            error = await profile_change(message, uid, words) if word != "edit" else None
+            if word == "edit" and profile_need(uid):
+                raise ProfileCost("edit")
+        except ProfileCost as cost:
+            return await profile_ask(message.channel.send, uid, cost.kind, again, copy=True)
         if error:
             return await message.channel.send(embed=profile_embed(f"❌ {error}", "bad"), allowed_mentions=NO_PINGS) and None
     user = await profile_user(guild, target, message.author if target == uid else None)
@@ -483,7 +825,7 @@ async def profile_prefix(message, uid: int, rest: str) -> None:
     if word == "edit":
         view = ProfileEditView(uid, gid, name, user)
         view.message = await message.channel.send(
-            f"Change your profile below. To use your own pictures, send `{PREFIX}profile background` or `{PREFIX}profile icon` with a picture or GIF attached. This menu shows a still picture; `{PREFIX}profile` shows GIFs moving.",
+            f"Change your profile below (**{profile_store.active(uid)['name']}**). {profile_time_text(uid)}\nTo use your own pictures, send `{PREFIX}profile background` or `{PREFIX}profile icon` with a picture or GIF attached. This menu shows a still picture; `{PREFIX}profile` shows GIFs moving.",
             file=profile_file(await profile_png(gid, uid, name, user, still=True)), view=view, allowed_mentions=NO_PINGS)
         return
     await profile_send(message.channel.send, gid, target, name, user, allowed_mentions=NO_PINGS)

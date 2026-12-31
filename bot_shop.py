@@ -146,7 +146,9 @@ class ShopView(GuardedView):
         await self.show(interaction)
 
     async def use(self, interaction: discord.Interaction) -> None:
-        if self.key is not None and shop_owns(self.uid, self.kind, self.key):
+        if profile_need(self.uid):
+            self.note = f"🔒 Your profile **{profile_store.active(self.uid)['name']}** can't be changed for free any more. Unlock it with `{PREFIX}profile edit`, or pick another one with `{PREFIX}profile list`."
+        elif self.key is not None and shop_owns(self.uid, self.kind, self.key):
             shop_use(self.uid, self.kind, self.key)
             self.note = f"✅ It's on your profile now. See it with `{PREFIX}profile`."
         await self.show(interaction)
@@ -178,8 +180,8 @@ def shop_owner_text(words: list[str]) -> tuple[str, bool]:
     name = shop_name(kind, key)
     if not coins.set_owned(target, f"{kind}:{key}", word == "give"):
         return f"<@{target}> {'already owns' if word == 'give' else 'does not own'} **{name}**.", False
-    if word == "take" and shop_using(target, kind, key):
-        profile_store.set(target, **{SHOP_LOOK_KEYS[kind]: None})
+    if word == "take":
+        profile_store.strip(target, SHOP_LOOK_KEYS[kind], key)
     return (f"<@{target}> now owns **{name}**, for free." if word == "give" else f"<@{target}> doesn't own **{name}** any more. They didn't get P coins back."), True
 
 
