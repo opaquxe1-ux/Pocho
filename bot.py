@@ -2510,7 +2510,7 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles", "tag", "mafia", "coins", "coin", "bal", "balance",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles", "tag", "mafia", "coins", "coin", "bal", "balance", "pay",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -2794,9 +2794,10 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         )
     if key == "coins":
         return (f"**Coins**\n`{P}coins` (or `{P}coins @user`): how many you have, and what you earned today\n"
+                f"`{P}pay @user 100`: send someone coins, up to {cn.DAILY_PAY:,} a day. It asks first from {cn.PAY_ASK} coins\n"
                 f"`{P}coins top`: the richest players\n`{P}coins help`: how to earn them\n"
                 + (f"`{P}coins add @user 500`, `{P}coins take @user 500`: change someone's coins (bot owner only)\n" if uid == OWNER_ID else "")
-                + "`/coins`: the slash version\n\n" + coins_help_text().replace("**How to earn coins**", "**💰 How to earn them**"))
+                + "`/coins`, `/pay`: the slash versions\n\n" + coins_help_text().replace("**How to earn coins**", "**💰 How to earn them**"))
     if key == "profile":
         parts = ", ".join(f"`{p}`" for p in profilecard.PARTS)
         text = (
@@ -2870,7 +2871,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}market`: the cosmetics market (coming soon)\n"
         f"`{P}commands [pocho|ms|chess|4row|ttt|bs|mafia|profile|coins|more]`: this help\n"
-        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/mafia`, `/top` (daily or weekly boards), `/profile`, `/coins`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
+        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/mafia`, `/top` (daily or weekly boards), `/profile`, `/coins`, `/pay`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -2962,7 +2963,9 @@ OWNER_HELP = (
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}tagrole add @role key [support] Label`: give a role a tag (add `support` to show it only in the support server). `{PREFIX}tagrole remove key`, `{PREFIX}tagrole list`. Emoji slot: `pocho_tag_<key>`\n"
     f"`{PREFIX}mafia test [players] [role] [reveal]`: a practice Mafia game alone against fake players, like `{PREFIX}mafia test 10 jester`. Doesn't count in stats\n"
-    f"`{PREFIX}coins add @user 500`, `{PREFIX}coins take @user 500`: change someone's coins\n"
+    f"`{PREFIX}coins add @user 500`, `{PREFIX}coins take @user 500`: give someone coins out of nowhere, or take them away\n"
+    f"`{PREFIX}coins @user`: how many coins they have, and what they earned today. `{PREFIX}coins top` lists the richest\n"
+    f"`{PREFIX}coins pay @user 500`: send your own coins (or `{PREFIX}pay`). You have no daily limit\n"
     f"`{PREFIX}mafia testchat @user`: test only the secret mafia chat, you and one other person\n"
     f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`, `pocho_tester`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
@@ -3067,13 +3070,14 @@ OWNER_PAGES = [
     ("games", "Games & ranked", ("games", "game", "ranked", "elo")),
     ("emoji", "Emojis & badges", ("emoji", "emojis", "badges", "roles")),
     ("cos", "Cosmetics", ("cos", "cosmetics", "skins")),
+    ("coins", "Coins & profiles", ("coins", "coin", "profile", "profiles", "money")),
     ("bot", "Bot & servers", ("bot", "servers", "server", "restart")),
 ]
 OWNER_PAGE_OF = {
     "ban": "mod", "unban": "mod", "blacklist": "mod", "remove": "mod", "bans": "mod", "resetstats": "mod", "addwin": "mod", "addloss": "mod",
     "games": "games", "end": "games", "skip": "games", "kick": "games", "as": "games", "addelo": "games", "setelo": "games",
     "addemoji": "emoji", "emojis": "emoji", "give": "emoji", "make": "emoji",
-    "coown": "cos", "share": "cos", "owned": "cos", "purge": "cos",
+    "coown": "cos", "share": "cos", "owned": "cos", "purge": "cos", "coins": "coins", "profile": "coins",
 }
 
 
@@ -3698,7 +3702,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "tagrole", "debug", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles", "mafia", "coins", "coin", "bal", "balance",
+    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles", "mafia", "coins", "coin", "bal", "balance", "pay",
 }
 
 
@@ -3785,9 +3789,11 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "tag me" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
+    if command == "pay" and rest and not (len(rest.split()) == 2 and USER_TOKEN.fullmatch(rest.split()[0]) and rest.split()[1].replace(",", "").isdigit()):
+        return None   # "pay attention" is just chat
     if command in ("coins", "coin", "bal", "balance") and rest:
         w = rest.lower().split()
-        if not (len(w) == 1 and (USER_TOKEN.fullmatch(w[0]) or w[0] in COIN_WORDS - {"add", "take"}) or len(w) == 3 and w[0] in ("add", "take") and USER_TOKEN.fullmatch(w[1])):
+        if not (len(w) == 1 and (USER_TOKEN.fullmatch(w[0]) or w[0] in COIN_WORDS - {"add", "take", "pay"}) or len(w) == 3 and w[0] in ("add", "take", "pay") and USER_TOKEN.fullmatch(w[1])):
             return None   # "coins are cool" is just chat
     if command == "mafia" and rest.lower().split()[:1] == ["test"]:
         return (command, rest) if maf_test_args(rest.split()[1:]) is not None else None
@@ -3950,6 +3956,8 @@ async def handle_prefix(message: discord.Message) -> bool:
         await profile_prefix(message, uid, rest)
     elif command == "puzzle":
         await puzzle_prefix(message, uid, rest)
+    elif command == "pay":
+        await pay_prefix(message, uid, rest)
     elif command in ("coins", "coin", "bal", "balance"):
         await coins_prefix(message, uid, rest)
     elif command == "mafia":

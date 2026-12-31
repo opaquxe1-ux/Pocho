@@ -200,4 +200,15 @@ async def coins_slash(interaction: discord.Interaction, show: Optional[str] = No
     await interaction.response.send_message(embed=coins_embed(show or (str(user.id) if user else ""), interaction.user.id), allowed_mentions=NO_PINGS)
 
 
-EXTRA_SLASH = [coins_slash, mafia_slash, puzzle_slash, profile_slash, top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
+@app_commands.command(name="pay", description="Send some of your Pocho coins to someone")
+@app_commands.describe(user="Who gets them", amount="How many coins")
+@app_commands.guild_only()
+async def pay_slash(interaction: discord.Interaction, user: discord.User, amount: app_commands.Range[int, 1, 1_000_000_000]):
+    await interaction.response.defer()
+    kwargs = await coins_pay(interaction.guild, interaction.user.id, [str(user.id), str(amount)])
+    sent = await interaction.followup.send(wait=True, **kwargs)
+    if "view" in kwargs:
+        kwargs["view"].message = sent
+
+
+EXTRA_SLASH = [pay_slash, coins_slash, mafia_slash, puzzle_slash, profile_slash, top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]

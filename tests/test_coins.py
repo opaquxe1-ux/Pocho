@@ -22,13 +22,19 @@ check(c.pay_bot_game(2, "ttt", "expert", "draw", NOW) == 5 and c.pay_bot_game(2,
 check(c.pay_players("chess", {3: "win", 4: "loss"}, now=NOW) == {3: 60, 4: 12} and c.pay_players("4row", {5: "draw", 6: "draw"}, now=NOW) == {5: 30, 6: 30}, "players")
 c = new(); got = [c.pay_players("chess", {3: "win", 4: "loss"}, now=NOW)[3] for _ in range(7)]; check(got == [60] * 5 + [15] * 2 and c.pay_players("chess", {3: "win", 9: "loss"}, now=NOW)[3] == 60, f"same person {got}")
 check(c.pay_players("chess", {3: "win", 4: "loss"}, now=NOW + 86400)[3] == 60, "fresh next day")
-c = new(); total = sum(c.pay_bot_game(1, "chess", "expert", "win", NOW) for _ in range(12)); check(total == 1000 and c.info(1, NOW) == {"coins": 1000, "earned": 1000, "games": 1000, "chat": 0} and c.pay_bot_game(1, "chess", "easy", "win", NOW + 86400) == 10, "daily limit")
+c = new(); total = sum(c.pay_bot_game(1, "chess", "expert", "win", NOW) for _ in range(12)); check(total == 1000 and c.info(1, NOW) == {"coins": 1000, "earned": 1000, "games": 1000, "chat": 0, "sent": 0} and c.pay_bot_game(1, "chess", "easy", "win", NOW + 86400) == 10, "daily limit")
 check(cn.Coins(c.path).balance(1) == 1010, "saved"); check(c.change(1, -5000) == 0 and c.change(1, 70) == 70 and c.info(1, NOW + 86400)["earned"] == 1010, "owner changes don't count as earned")
 check(c.board() == [(1, 70)] and c.balance(999) == 0 and "999" not in c.data, "board and strangers")
 # chatting
 c = new(); got = [c.chat(1, f"hello number {i}", NOW + i * 10) for i in range(2000)]; hits = [g for g in got if g]; when = [i for i, g in enumerate(got) if g]
 check(sum(hits) == 200 and all(1 <= h <= 15 for h in hits) and min(b - a for a, b in zip(when, when[1:])) >= 12, f"chat: limit, amounts, wait {sum(hits)}")
 c = new(); check(sum(c.chat(1, "same text", NOW + i * 200) for i in range(60)) <= 15 and not any(c.chat(2, "ok", NOW + i * 200) for i in range(60)), "repeats and tiny messages")
+
+# paying each other
+c = new(); c.change(1, 5000); check(c.pay(1, 2, 300, now=NOW) and (c.balance(1), c.balance(2)) == (4700, 300) and c.info(2, NOW)["earned"] == 0, "pay")
+check(not c.pay(1, 1, 5, now=NOW) and not c.pay(1, 2, 0, now=NOW) and not c.pay(1, 2, -50, now=NOW) and not c.pay(2, 1, 301, now=NOW) and not c.pay(77, 1, 1, now=NOW), "self, zero, negative, too poor")
+check(c.pay(1, 2, 1700, now=NOW) and c.pay_problem(1, 1, now=NOW) == "limit" and not c.pay(1, 2, 1, now=NOW) and c.pay(1, 2, 1, False, now=NOW) and c.pay(1, 2, 1, now=NOW + 86400), "2000 a day, owner exempt, resets")
+c.data["9"] = {"coins": 50, "earned": 50, "day": cn.today(NOW), "games": 50, "chat": 0, "met": {}}; check(c.pay(9, 1, 20, now=NOW), "wallets from the last version")
 
 # ---- through the games
 sent = []
@@ -87,10 +93,26 @@ async def commands():
     check("300" in await run("p coins myid"), "myid")
     i = NS(user=NS(id=A), response=NS(send_message=AsyncMock())); await bot.coins_slash.callback(i, None, None); check("300" in i.response.send_message.call_args.kwargs["embed"].description, "slash"); await bot.coins_slash.callback(i, "top", None); check("Richest" in i.response.send_message.call_args.kwargs["embed"].title, "slash top")
     check(bot.profile_card_data(1, A, "x")["coins"] == 300, "on the profile")
-async def main(): await games(); await commands()
+async def paying():
+    reset(); O = bot.OWNER_ID; bot.coins.change(A, 3000)
+    async def who_(g, uid, user=None): return None if uid == 404000000000000000 else NS(id=uid, bot=uid == 505000000000000000)
+    bot.profile_user = who_
+    x = msg(f"p pay <@{B}> 100"); await bot.handle_prefix(x); k = x.channel.send.call_args.kwargs; check(bot.coins.balance(B) == 100 and k["content"] == f"<@{B}>" and "paid" in k["embed"].description, "pay and ping")
+    for bad, why in ((f"p pay <@{A}> 5", "yourself"), (f"p pay <@{B}> 99999", "only have"), (f"p pay <@{B}> -5", "Use `"), (f"p pay <@{B}>", "Use `"), ("p pay", "Use `"), (f"p pay <@{B}> 1.5", "Use `"), ("p pay <@404000000000000000> 5", "can't find"), ("p pay <@505000000000000000> 5", "Bots"), (f"p pay <@{B}> 2500", "a day")):
+        check(why in await run(bad) and bot.coins.balance(A) == 2900, f"{bad}: {why}")
+    bot.blocklist.blacklist(B + 9); check("banned" in await run(f"p pay <@{B + 9}> 5"), "banned people")
+    x = msg(f"p coins pay <@{B}> 500"); await bot.handle_prefix(x); v = x.channel.send.call_args.kwargs["view"]; check(bot.coins.balance(B) == 100 and v.message is not None, "big payments ask")
+    def inter(uid): return NS(user=NS(id=uid), guild_id=5, response=NS(send_message=AsyncMock(), edit_message=AsyncMock()))
+    check(not await v.interaction_check(inter(B)) and await v.interaction_check(inter(A)), "only the payer"); i = inter(A); await v.send.callback(i); await v.send.callback(inter(A)); check(bot.coins.balance(B) == 600 and bot.coins.balance(A) == 2400 and "paid" in i.response.edit_message.call_args.kwargs["embed"].description, "sent once, even with a double tap")
+    x = msg(f"p pay <@{B}> 1,000"); await bot.handle_prefix(x); v = x.channel.send.call_args.kwargs["view"]; bot.coins.change(A, -2000); i = inter(A); await v.send.callback(i); check(bot.coins.balance(B) == 600 and "only have" in i.response.edit_message.call_args.kwargs["embed"].description, "spent meanwhile")
+    x = msg(f"p pay <@{B}> 500", O); bot.coins.change(O, 9000); await bot.handle_prefix(x); v = x.channel.send.call_args.kwargs["view"]; await v.cancel.callback(inter(O)); check(bot.coins.balance(O) == 9000, "cancel")
+    x = msg(f"p pay <@{B}> 9000", O); await bot.handle_prefix(x); await x.channel.send.call_args.kwargs["view"].send.callback(inter(O)); check(bot.coins.balance(B) == 9600, "owner has no limit")
+    i = NS(user=NS(id=A), guild=None, response=NS(defer=AsyncMock()), followup=NS(send=AsyncMock())); await bot.pay_slash.callback(i, NS(id=B), 50); check(bot.coins.balance(B) == 9650, "slash")
+    p = bot.owner_help_page("coins"); check("coins add @user" in p and "profile clear" in p and "profile clear" not in bot.owner_help_page("bot") and "`P pay @user 100`" in bot.commands_page(A, "coins"), "help pages")
+async def main(): await games(); await commands(); await paying()
 asyncio.run(main())
 bot.flags.set("noprefix", True)
-for text, ok in (("coins", 1), ("coins top", 1), ("coins are cool", 0), (f"coins <@{A}>", 1), (f"coins add <@{A}> 5", 1), ("balance", 1), ("coins top is nice", 0)): check((bot.match_noprefix(msg(text, bot.OWNER_ID)) is not None) == bool(ok), f"no-prefix {text}")
+for text, ok in (("coins", 1), ("coins top", 1), ("coins are cool", 0), (f"coins <@{A}>", 1), (f"coins add <@{A}> 5", 1), ("balance", 1), ("pay attention", 0), (f"pay <@{A}> 50", 1), (f"coins pay <@{A}> 50", 1), ("pay me 50", 0), ("coins top is nice", 0)): check((bot.match_noprefix(msg(text, bot.OWNER_ID)) is not None) == bool(ok), f"no-prefix {text}")
 bot.flags.set("noprefix", False)
 # ---- the picture
 card = {"name": "Till", "title": "Gold", "badges": [], "stats": []}
