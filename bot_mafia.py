@@ -354,8 +354,6 @@ def maf_secret_embed(t: MafiaTable, uid: int, note: str = "") -> discord.Embed:
         if who_ is not None and g.is_alive(who_):
             lines.append(f"⚠️ You healed **{t.name(who_)}** {nights} night{'s' if nights != 1 else ''} in a row. Healing them again has a {round(100 * g.heal_risk(uid, who_))}% chance of killing them.")
         lines.append("✨ You've used your one revive." if uid in g.revive_used else "✨ You still have your one revive.")
-        if g.overdosed.get(uid) and uid not in g.revive_used:
-            lines.append(f"☠️ You've overdosed someone on purpose, so reviving an overdose victim only works {round(100 * mfa.REVIVE_CHANCE_GUILTY)}% of the time for you.")
     if role == "vigilante":
         lines.append("🔫 You still have your bullet." if g.bullet else "You've used your bullet.")
     if not g.is_alive(uid):
@@ -363,7 +361,7 @@ def maf_secret_embed(t: MafiaTable, uid: int, note: str = "") -> discord.Embed:
     elif g.can_act(uid):
         chosen = g.picks.get(uid)
         if chosen is not None and role == "doctor":
-            verb = {"heal": "healing", "overdose": "giving a lethal overdose to", "revive": "trying to revive"}[g.treatments[uid]]
+            verb = {"heal": "healing", "revive": "trying to revive"}[g.treatments[uid]]
             lines.append(f"\n✅ Tonight you're {verb} **{t.name(chosen)}**. You can still change it.")
         elif chosen is not None and role != "detective":
             lines.append("\n✅ " + ("Holding your fire tonight." if chosen == mfa.SKIP else f"Tonight you picked **{t.name(chosen)}**.") + " You can still change it.")
@@ -503,8 +501,7 @@ class MafiaTalkView(GuardedView):
         self.add_item(MafiaTalkButton(t, label))
 
 
-MAFIA_TREATMENTS = (("heal", "Heal", "💉", discord.ButtonStyle.success), ("overdose", "Lethal overdose", "☠️", discord.ButtonStyle.danger),
-                    ("revive", "Revive", "✨", discord.ButtonStyle.primary))
+MAFIA_TREATMENTS = (("heal", "Heal", "💉", discord.ButtonStyle.success), ("revive", "Revive", "✨", discord.ButtonStyle.primary))
 
 
 class MafiaActView(GuardedView):
@@ -518,14 +515,14 @@ class MafiaActView(GuardedView):
             for key, label, emoji, style in MAFIA_TREATMENTS:
                 self._button(label, style, self._open(key), emoji, disabled=not g.targets(uid, key))
         else:
-            style = discord.ButtonStyle.danger if role in ("mafia", "vigilante") or treatment == "overdose" else discord.ButtonStyle.primary
+            style = discord.ButtonStyle.danger if role in ("mafia", "vigilante") else discord.ButtonStyle.primary
             for target in g.targets(uid, treatment or "heal"):
                 picked = g.picks.get(uid) == target and (role != "doctor" or g.treatments.get(uid) == treatment)
                 label = t.name(target)[:32]
                 if treatment == "heal" and g.heal_risk(uid, target):
                     label += f" ({round(100 * g.heal_risk(uid, target))}% risk)"
                 elif treatment == "revive" and not g.is_alive(target):
-                    label = "💀 " + label + ("" if g.revive_chance(uid, target) >= 1 else f" ({round(100 * g.revive_chance(uid, target))}%)")
+                    label = "💀 " + label
                 self._button(label, discord.ButtonStyle.success if picked else style, self._pick(target))
             if role == "vigilante":
                 self._button("Hold fire", discord.ButtonStyle.secondary, self._pick(mfa.SKIP))
@@ -548,8 +545,7 @@ class MafiaActView(GuardedView):
         async def pressed(interaction: discord.Interaction):
             if await self._late(interaction):
                 return
-            ask = {None: "", "heal": "💉 **Who do you heal?** They can't be killed tonight.", "overdose": "☠️ **Who gets the lethal overdose?**",
-                   "revive": "✨ **Who do you revive?** Dead players have a 💀. You only get one revive in the whole game."}[treatment]
+            ask = {None: "", "heal": "💉 **Who do you heal?** They can't be killed tonight.", "revive": "✨ **Who do you revive?** Dead players have a 💀. You only get one revive in the whole game."}[treatment]
             await interaction.response.edit_message(embed=maf_secret_embed(self.t, self.uid, ask), view=MafiaActView(self.t, self.uid, treatment))
         return pressed
 
@@ -681,19 +677,9 @@ def maf_doctor_notes(t: MafiaTable, result: dict, plans: dict) -> None:
         name = t.name(target)
         if what == "heal":
             note = f"your heal went wrong, and **{name}** died of an overdose." if (doctor, target) in result["accidents"] else f"you healed **{name}**."
-        elif what == "overdose":
-            note = f"you overdosed **{name}**." if target in result["dead"] else f"another doctor saved **{name}** from your overdose."
         else:
             note = f"you revived **{name}**." if target in result["revived"] else f"reviving **{name}** didn't work."
         t.doctor_notes[doctor] = note
-
-
-def maf_shame_embed(t: MafiaTable, side: str) -> Optional[discord.Embed]:
-    """When the town loses, doctors who overdosed someone on purpose are named, even if the victim was revived later."""
-    if side == "town" or not t.game.overdosed:
-        return None
-    lines = [f"🔔 {t.tag(d)} gave {' and '.join(t.tag(v) for v in dict.fromkeys(victims))} a **lethal overdose**, on purpose." for d, victims in t.game.overdosed.items()]
-    return maf_embed("☠️ Shame! Shame! Shame!", "\n".join(lines) + "\n\nThe town lost, and it had a doctor like that. Everyone, point and stare.", discord.Color.dark_magenta())
 
 
 def maf_day_embed(t: MafiaTable, news: str) -> discord.Embed:
@@ -758,7 +744,7 @@ async def maf_fakes_play(t: MafiaTable, passed: float) -> None:
             role, what = g.role(u), "heal"
             if role == "doctor":
                 dead = [x for x in g.targets(u, "revive") if not g.is_alive(x)]
-                what = "revive" if dead and random.random() < 0.5 else "overdose" if random.random() < 0.25 else "heal"
+                what = "revive" if dead and random.random() < 0.5 else "heal"
             options = dead if what == "revive" else g.targets(u, what)
             if role == "mafia":         # so test games don't end with the mafia killing each other
                 options = [x for x in options if g.role(x) != "mafia"]
@@ -956,8 +942,7 @@ async def maf_run(t: MafiaTable) -> None:
                 return
         side = g.winner()
         maf_close(t)
-        shame = maf_shame_embed(t, side)
-        await maf_post(t, [maf_end_embed(t, side)] + ([shame] if shame else []))
+        await maf_post(t, [maf_end_embed(t, side)])
         if t.test:
             return
         try:
@@ -1045,7 +1030,6 @@ def maf_rules_text() -> str:
     lines += [f"\n**The doctor**\n💉 Healing the same person several nights in a row can kill them: {risk} from the 2nd night on.\n"
               f"🪞 Healing yourself always has at least a {round(100 * mfa.SELF_HEAL_RISK)}% chance of killing you.\n"
               "✨ Reviving works on anyone who's out, but each doctor can only do it once per game. Picking someone who's alive doesn't use it up.\n"
-              f"☠️ A doctor who overdosed someone on purpose only has a {round(100 * mfa.REVIVE_CHANCE_GUILTY)}% chance to revive overdose victims. If the town loses, they're named and shamed.",
               "\n**The mafia**\nEvery mafia member gets their own kill each night, so agree on different people. If two pick the same person, only that one dies. They don't know each other. From 7 players they can press **Message team** in their role window to talk as \"Mafia 1\", \"Mafia 2\"... "
               "Server admins can't see it. Each of them picks with **Get messages** if they want the messages in the channel, by DM or both, and they can write either way.",
               "\nThe host picks in the lobby if dead players' roles are shown or stay hidden.",
