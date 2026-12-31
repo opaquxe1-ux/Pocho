@@ -41,6 +41,14 @@ async def main():
     await v.use(inter()); check(look(A)["shop_icon"] == "ghost" and button(v, "On your profile").disabled, "use")
     await v.pick_item(inter(), "cat"); check(button(v, "You need 950").disabled, "another"); await v.buy(inter()); check(bot.coins.balance(A) == 50 and "enough" in v.note, "button pressed late"); await v.back(inter()); await v.buy(inter()); await v.pick_kind(inter(), "title"); check(v.key is None and v.kind == "title", "around")
     i = inter(); await v.show(i); check(i.edit_original_response.call_args.kwargs["attachments"] == [], "titles page drops the old picture")
+    # custom profiles
+    bot.flags.set("profile_prices", True); mine = lambda: len(bot.profile_store.profiles(B)) - 1; s = msg("p shop custom profile", B); await bot.handle_prefix(s); k = s.channel.send.call_args.kwargs; v = k["view"]
+    check(v.kind == "profile" and "3,000" in k["embed"].description and "0 of 5" in k["embed"].description and button(v, "You need 3,000 more").disabled and "Custom profiles" in (await send("p shop"))["embed"].description, "custom profiles page")
+    bot.coins.change(B, 3500); await v.pick_kind(inter(B), "icon"); await v.pick_kind(inter(B), "profile"); v.message = NS(edit=AsyncMock()); await button(v, "New custom profile: 3,000").callback(inter(B)); pay = s.channel.send.call_args.kwargs["view"]; check(bot.coins.balance(B) == 3500 and mine() == 0, "asks first")
+    i = inter(B); i.response.edit_message = AsyncMock(); await pay.pay.callback(i); check(bot.coins.balance(B) == 500 and mine() == 1 and "in use now" in s.channel.send.call_args.kwargs["embed"].description and "1 of 5" in v.message.edit.call_args.kwargs["embed"].description, "bought")
+    bot.flags.set("profile_prices", False); v.build(); await button(v, "New custom profile: free").callback(inter(B)); check(mine() == 2 and bot.coins.balance(B) == 500, "free while prices are off")
+    for _ in range(3): bot.profile_store.create(B)
+    v.build(); check(button(v, "You have the most").disabled, "full"); bot.profile_store.more.pop(str(B)); bot.profile_store.looks.pop(str(B), None)
     # the profile
     bot.coins.set_owned(A, "background:sakura", True); bot.coins.set_owned(A, "title:nightowl", True); seen = {}
     real = bot.profilecard.render
@@ -63,7 +71,7 @@ async def main():
     await send("p profile reset"); check(bot.shop_owns(A, "background", "royal"), "a reset keeps what you bought")
     i = inter(); i.guild = None; i.followup.send = AsyncMock(); await bot.shop_slash.callback(i, "icon"); check(i.followup.send.call_args.kwargs["view"].kind == "icon", "slash")
     bot.flags.set("noprefix", True)
-    for t, ok in (("shop", 1), ("shop icons", 1), ("shop night owl", 1), ("buy ghost", 1), ("buy me a coffee", 0), ("shop is open", 0), (f"shop give <@{A}> cat", 1), ("profile title night owl", 1), ("profile title is cool", 0), ("profile bg cherry blossom", 1)):
+    for t, ok in (("shop", 1), ("shop icons", 1), ("shop profiles", 1), ("buy custom profile", 1), ("buy a custom profile pls", 0), ("shop night owl", 1), ("buy ghost", 1), ("buy me a coffee", 0), ("shop is open", 0), (f"shop give <@{A}> cat", 1), ("profile title night owl", 1), ("profile title is cool", 0), ("profile bg cherry blossom", 1)):
         check(bool(bot.match_noprefix(msg(t, O))) == bool(ok), "no prefix: " + t)
     check("P shop give" in bot.owner_help_page("coins") and "P shop icons" in bot.commands_page(A, "shop") and "give" not in bot.commands_page(A, "shop") and "P shop" in bot.coins_help_text(), "help")
 asyncio.run(main()); print("fails=", len(fails)); sys.exit(bool(fails))
