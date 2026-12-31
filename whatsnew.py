@@ -12,6 +12,16 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "4.3",
+        "title": "Moving profiles",
+        "sections": [
+            ("🖼️ Profiles", [
+                "Your profile background and icon can be GIFs now. Send `P profile background` or `P profile icon` with a GIF attached, and the whole card moves.",
+                "GIFs play their first 4 seconds in a loop. `P commands profile` lists every profile command.",
+            ]),
+        ],
+    },
+    {
         "version": "4.2",
         "title": "New profiles",
         "sections": [
