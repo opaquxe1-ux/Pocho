@@ -2799,6 +2799,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
                 f"`{P}shop backgrounds`, `{P}shop icons`, `{P}shop titles`: open one part of it\n"
                 f"`{P}shop ghost` (or `{P}buy ghost`): go straight to one thing\n"
                 f"`{P}profile background ocean`, `{P}profile icon ghost`, `{P}profile title night owl`: use something you own. `{P}profile edit` has menus for them too\n"
+                f"`{P}inv profiles`: everything you own for your profile\n"
                 + (f"`{P}shop give @user ghost`, `{P}shop take @user ghost`: hand something out for free, or take it away (bot owner only)\n" if uid == OWNER_ID else "")
                 + f"`/shop`: the slash version\n\n`{P}coins help` tells you how to earn P coins. `{P}profile prices` shows what custom profiles cost.")
     if key == "coins":
@@ -2829,6 +2830,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             "\n**🗂️ Several profiles**\n"
             f"`{P}profile new My name`: make a custom profile, up to {profilestore.MAX_CUSTOM}. They're all kept\n"
             f"`{P}profile list`: see them and switch with a menu. `{P}profile use My name` switches too, and `{P}profile use normal` goes back\n"
+            f"`{P}inv profiles`: your profiles and everything you bought for them\n"
             f"`{P}profile rename New name`: rename the one you're using. `{P}profile delete My name`: remove one\n"
             f"`{P}profile prices`: what custom profiles cost" + ("" if profile_charging() else " (free right now)") + "\n"
         )
@@ -2864,7 +2866,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         f"`{P}winemoji list`, `{P}winemoji <name>`: community victory emojis. `{P}winemoji submit <custom emoji> name`: suggest one (the owner approves it)\n"
         f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
         "\n**🎨 Cosmetics**\n"
-        f"`{P}inv`: your cosmetics. `{P}equip chess galaxy` / `{P}unequip chess`: wear or remove one. `{P}owned`: what you own. Owners and co-owners also have `{P}share`, `{P}unshare`, `{P}purge`, `{P}access`\n"
+        f"`{P}inv`: your cosmetics, with a page for your profiles (`{P}inv profiles`). `{P}equip chess galaxy` / `{P}unequip chess`: wear or remove one. `{P}owned`: what you own. Owners and co-owners also have `{P}share`, `{P}unshare`, `{P}purge`, `{P}access`\n"
         "\n**🧩 Daily puzzle**\n"
         f"`{P}puzzle`: today's chess puzzle (mate in 2). Answer with the button so nobody sees it. `{P}puzzle top`: today's solvers and the all-time board\n"
         "\n**🎭 Custom roles (support server only, `x` is the role's shortcut)**\n"
@@ -3719,7 +3721,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 # Commands that take extra words. In the owner's no-prefix mode every other command must be sent
 # alone, so a normal sentence that happens to start with "end" or "draw" isn't taken as a command.
 NOPREFIX_WITH_ARGS = {
-    "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
+    "play", "inv", "inventory", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "tagrole", "debug", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
     "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles", "mafia", "coins", "coin", "bal", "balance", "pay", "shop", "buy",
@@ -3777,6 +3779,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
             return None
     if rest and command == "history":
         return None
+    if rest and command in ("inv", "inventory") and rest.lower() not in INVENTORY_WORDS:
+        return None   # "inventory check please" is just chat
     if command in ("mines", "ms") and rest and rest.lower().split()[0] not in (
         "easy", "medium", "hard", "quit", "top", "best", "settings", "comp", "race", "vs"
     ):
@@ -4009,7 +4013,7 @@ async def handle_prefix(message: discord.Message) -> bool:
     elif command == "roles":
         await roles_prefix(message, uid, rest)
     elif command in ("inv", "inventory"):
-        await message.channel.send(embed=cos_inventory_embed(uid))
+        await inventory_open(message.guild, uid, message.author, message.channel.send, INVENTORY_WORDS.get(rest.lower().strip(), "boards"))
     elif command == "owned":
         await message.channel.send(embed=cos_reply_embed("owned", owned_command(uid, rest)), allowed_mentions=NO_PINGS)
     elif command in ("equip", "unequip", "share", "unshare", "access", "purge"):

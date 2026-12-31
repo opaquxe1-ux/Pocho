@@ -18,6 +18,7 @@ ENTRIES = [
             ("🗂️ Profiles", [
                 "Make up to 5 custom profiles with `P profile new`, each with its own pictures, icon, title and colours.",
                 "`P profile list` shows them all and lets you switch. Nothing is lost when you do.",
+                "`P inv` has a new page for your profiles and what you bought for them.",
                 "If you already had your own pictures, that look is now your first custom profile.",
             ]),
         ],

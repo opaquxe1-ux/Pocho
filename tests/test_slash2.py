@@ -22,7 +22,7 @@ async def main():
     check(names == ["battleship", "coins", "commands", "cosmetics", "mafia", "nuke", "pay", "pocho", "profile", "puzzle", "shop", "tictactoe", "top", "whatsnew", "winemoji"], names)
     check(len(bot.pocho.commands) <= 25, "pocho group within Discord's limit")
     # cosmetics
-    i = inter(); await bot.cosmetics_inventory_cmd.callback(i); check("inventory" in emb(i.response.send_message.call_args).title.lower() and i.response.send_message.call_args.kwargs["ephemeral"], "inv")
+    i = inter(); await bot.cosmetics_inventory_cmd.callback(i); check("inventory" in emb(i.followup.send.call_args).title.lower() and i.followup.send.call_args.kwargs["ephemeral"], "inv")
     i = inter(); await bot.cosmetics_equip_cmd.callback(i, "ice"); check("✅" in emb(i.response.send_message.call_args).description and bot.cosmetic_store.equipped(OWNER, "chess") == "ice", "equip ice (owner)")
     i = inter(77); await bot.cosmetics_equip_cmd.callback(i, "lava"); check("don't have" in emb(i.response.send_message.call_args).description, "equip without access refused")
     i = inter(); await bot.cosmetics_unequip_cmd.callback(i, "chess"); check(bot.cosmetic_store.equipped(OWNER, "chess") != "ice", "unequip")
