@@ -134,7 +134,7 @@ def coins_help_text() -> str:
             f"Very short games, walking out and giving up against the bot pay nothing. After {cn.SAME_PERSON_GAMES} games a day with the same person you get {round(cn.SAME_PERSON_SHARE * 100)}%. "
             f"You can earn up to {cn.DAILY_GAMES:,} a day from games and {cn.DAILY_CHAT} from chatting. Days start at midnight UTC.\n\n"
             f"🎁 **Share them:** `{P}pay @user 100` sends P coins to someone, up to {cn.DAILY_PAY:,} a day.\n"
-            f"There's nothing to buy yet, so save them up! `{P}coins top` shows who has the most.")
+            f"🛍️ **Spend them:** `{P}shop` has backgrounds, icons and titles for your profile.")
 
 
 def pay_error(uid: int, target: int, amount: int) -> Optional[str]:

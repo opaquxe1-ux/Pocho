@@ -28,6 +28,8 @@ BACKGROUNDS = {                 # key: (label, default colours, panel strength)
     "meadow": ("Moonlit Meadow", {"outline": 0xE2BAFF, "name": 0xFFFFFF, "title": 0xFFD68C, "text": 0xFFFFFF, "numbers": 0xFFD68C, "panels": 0x28184E}, 50),
     "neon": ("Neon City", {"outline": 0x5CE8FF, "name": 0xFFFFFF, "title": 0xFF82D6, "text": 0xFFFFFF, "numbers": 0xFF82D6, "panels": 0x0C0822}, 60),
 }
+EXTRA_BACKGROUNDS: dict = {}    # the ones from the shop, filled in by shopart.py: same shape as BACKGROUNDS...
+EXTRA_DRAWINGS: dict = {}       # ...and key: function that draws it
 CUSTOM_COLORS = {"outline": 0xFFFFFF, "name": 0xFFFFFF, "title": 0xFFD86B, "text": 0xFFFFFF, "numbers": 0xFFD86B, "panels": 0x101018}
 CUSTOM_OPACITY = 55
 BADGES = {                      # kind: (what it's for, colour, drawing)
@@ -262,11 +264,11 @@ def _neon():
     return img
 
 
-@lru_cache(maxsize=len(BACKGROUNDS))
+@lru_cache(maxsize=8)
 def _builtin(key: str) -> bytes:
     """Drawn once, then kept as a small PNG."""
     out = io.BytesIO()
-    {"midnight": _midnight, "meadow": _meadow, "neon": _neon}[key]().resize((W, H), Image.LANCZOS).save(out, "PNG")
+    {"midnight": _midnight, "meadow": _meadow, "neon": _neon, **EXTRA_DRAWINGS}[key]().resize((W, H), Image.LANCZOS).save(out, "PNG")
     return out.getvalue()
 
 
@@ -420,7 +422,7 @@ def _picture(img, card, look, colors):
 
 def colors_of(look: dict) -> tuple[dict, int]:
     """(every colour, panel strength): the background's own, with the player's choices on top."""
-    base = BACKGROUNDS.get(look.get("background")) if isinstance(look.get("background"), str) else None
+    base = (BACKGROUNDS.get(look["background"]) or EXTRA_BACKGROUNDS.get(look["background"])) if isinstance(look.get("background"), str) else None
     colors, opacity = (base[1], base[2]) if base else (CUSTOM_COLORS, CUSTOM_OPACITY)
     chosen = look.get("opacity")
     return {**colors, **{k: v for k, v in (look.get("colors") or {}).items() if k in PARTS}}, opacity if chosen is None else chosen

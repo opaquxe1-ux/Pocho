@@ -19,7 +19,7 @@ profile_uploaded: dict[int, float] = {}
 PROFILE_PART_NAMES = {"outline": "Outlines", "name": "Name", "title": "Title", "text": "Game names and details", "numbers": "Win counts", "panels": "Panels"}
 PROFILE_PART_ALIASES = {"outlines": "outline", "border": "outline", "borders": "outline", "number": "numbers", "wins": "numbers", "panel": "panels", "stats": "text"}
 PROFILE_DRAWING = 2         # raise this when the drawing changes, so old finished cards aren't reused
-PROFILE_WORDS = {"edit", "background", "bg", "icon", "color", "colour", "colors", "colours", "opacity", "box", "reset", "help", "clear", "block", "unblock"}
+PROFILE_WORDS = {"edit", "background", "bg", "icon", "title", "color", "colour", "colors", "colours", "opacity", "box", "reset", "help", "clear", "block", "unblock"}
 
 
 # ---------------- what the card says
@@ -99,7 +99,7 @@ def _profile_draw(uid: int, card: dict, look: dict, avatar: Optional[bytes], sti
     """The finished picture: a GIF when the background or icon moves (unless `still`), else a PNG. Runs in a thread."""
     key = hashlib.sha256(json.dumps([PROFILE_DRAWING, card, look], sort_keys=True, default=str).encode() + (avatar or b"")).hexdigest()[:16]
     look["background"] = ((profile_picture(look.get("bg_file")) if look.get("background") == "upload" else look.get("background")) or "midnight")
-    look["icon"] = (profile_picture(look.get("icon_file")) if look.get("own_icon") else None) or avatar
+    look["icon"] = sa.icon(look["shop_icon"]) if look.get("shop_icon") in sa.ITEMS["icon"] else (profile_picture(look.get("icon_file")) if look.get("own_icon") else None) or avatar
     if still or not profilecard.moves(look):
         return profilecard.render(card, look)
     gif = profile_store.cached(uid, key)
@@ -131,15 +131,18 @@ async def profile_user(guild, uid: int, user=None):
             return None
 
 
-async def profile_png(guild_id: int, uid: int, name: str, user=None, still: bool = False) -> bytes:
-    look, avatar = profile_store.look(uid), None
-    if not look.get("own_icon") and user is not None:
+async def profile_png(guild_id: int, uid: int, name: str, user=None, still: bool = False, extra: Optional[dict] = None) -> bytes:
+    """`extra` is laid over their settings, to show something they haven't picked yet."""
+    look, avatar = {**profile_store.look(uid), **(extra or {})}, None
+    if not look.get("own_icon") and not look.get("shop_icon") and user is not None:
         try:
             avatar = await asyncio.wait_for(user.display_avatar.replace(size=512, format="png").read(), 6)
         except Exception:           # no avatar just means the first letter of the name
             avatar = None
     username = getattr(user, "name", "")
     card = profile_card_data(guild_id, uid, name, username if isinstance(username, str) else "")
+    if look.get("title") in sa.ITEMS["title"]:
+        card["title"] = shop_name("title", look["title"])
     async with profile_lock:
         return await asyncio.to_thread(_profile_draw, uid, card, look, avatar if isinstance(avatar, bytes) else None, still)
 
@@ -181,6 +184,7 @@ def profile_help_text() -> str:
     return (f"`{P}profile edit`: a menu for everything below\n"
             f"`{P}profile background` with a picture or GIF attached: your own background (`{P}profile background meadow` for a built-in one: {', '.join(f'`{k}`' for k in profilecard.BACKGROUNDS)})\n"
             f"`{P}profile icon` with a picture or GIF attached: your own icon in the middle (`{P}profile icon avatar` goes back to your Discord picture)\n"
+            f"`{P}profile background ocean`, `{P}profile icon ghost`, `{P}profile title night owl`: use something you bought in `{P}shop` (`{P}profile title default` goes back to your earned title)\n"
             f"`{P}profile color outline #ff8800`: parts are {', '.join(f'`{k}`' for k in profilecard.PARTS)}. Names like `red` work, and `default` undoes it\n"
             f"`{P}profile opacity 40`: how solid the panels are, 0 to 100\n"
             f"`{P}profile box on` or `off`: your name and title in a box or not\n"
@@ -214,12 +218,21 @@ class ProfileEditView(GuardedView):
         look = profile_store.look(self.uid)
         now = look.get("background") or "midnight"
         options = [discord.SelectOption(label=label, value=key, default=key == now) for key, (label, _c, _o) in profilecard.BACKGROUNDS.items()]
+        options += [discord.SelectOption(label=shop_name("background", k), value=k, default=k == now) for k in shop_owned(self.uid, "background")]
         if look.get("bg_file"):
             options.append(discord.SelectOption(label="My picture", value="upload", default=now == "upload"))
         self._select("Background", options, self.pick_background)
         self._select("Change a colour...", [discord.SelectOption(label=label, value=key) for key, label in PROFILE_PART_NAMES.items()], self.pick_color)
+        if shop_owned(self.uid, "title"):
+            self._select("Title", [discord.SelectOption(label="Title: the one you earned", value="default", default=not look.get("title"))] + [
+                discord.SelectOption(label=f"Title: {shop_name('title', k)}", value=k, default=k == look.get("title")) for k in shop_owned(self.uid, "title")], self.pick_title, 3)
+        icons = shop_owned(self.uid, "icon")
+        if icons:
+            using = look.get("shop_icon") or ("upload" if look.get("own_icon") else "avatar")
+            choices = [("avatar", "Discord avatar")] + ([("upload", "My picture")] if look.get("icon_file") else []) + [(k, shop_name("icon", k)) for k in icons]
+            self._select("Icon", [discord.SelectOption(label=f"Icon: {label}", value=k, default=k == using) for k, label in choices], self.pick_icon, 4)
         self._button(f"Name box: {'on' if look.get('box') else 'off'}", self.toggle_box)
-        if look.get("icon_file"):
+        if look.get("icon_file") and not icons:
             self._button(f"Icon: {'my picture' if look.get('own_icon') else 'Discord avatar'}", self.toggle_icon)
         self._button(f"Panels: {profilecard.colors_of(self._plain(look))[1]}% solid", self.step_opacity)
         self._button("Reset", self.reset, discord.ButtonStyle.danger)
@@ -228,8 +241,8 @@ class ProfileEditView(GuardedView):
     def _plain(look: dict) -> dict:
         return {**look, "background": b"" if look.get("background") == "upload" else look.get("background") or "midnight"}
 
-    def _select(self, placeholder, options, callback) -> None:
-        s = discord.ui.Select(placeholder=placeholder, options=options)
+    def _select(self, placeholder, options, callback, row: Optional[int] = None) -> None:
+        s = discord.ui.Select(placeholder=placeholder, options=options, row=row)
 
         async def picked(interaction: discord.Interaction):
             await callback(interaction, s.values[0])
@@ -258,7 +271,18 @@ class ProfileEditView(GuardedView):
     async def pick_background(self, interaction: discord.Interaction, key: str) -> None:
         if key == "upload" and not profile_store.look(self.uid).get("bg_file"):
             key = "midnight"        # it was removed while the menu was open
+        if key in sa.ITEMS["background"] and not shop_owns(self.uid, "background", key):
+            key = "midnight"
         profile_store.set(self.uid, background=key)
+        await self.redraw(interaction)
+
+    async def pick_title(self, interaction: discord.Interaction, key: str) -> None:
+        profile_store.set(self.uid, title=key if shop_owns(self.uid, "title", key) else None)
+        await self.redraw(interaction)
+
+    async def pick_icon(self, interaction: discord.Interaction, key: str) -> None:
+        has_file = profile_store.look(self.uid).get("icon_file")
+        profile_store.set(self.uid, shop_icon=key if shop_owns(self.uid, "icon", key) else None, own_icon=True if key == "upload" and has_file else None)
         await self.redraw(interaction)
 
     async def pick_color(self, interaction: discord.Interaction, part: str) -> None:
@@ -322,6 +346,8 @@ async def profile_upload(uid: int, kind: str, attachment) -> Optional[str]:
         async with profile_lock:
             small = await asyncio.to_thread(profilecard.prepare_background if kind == "bg" else profilecard.prepare_icon, data)
         profile_store.put_picture(uid, kind, small)
+        if kind == "icon":
+            profile_store.set(uid, shop_icon=None)
         return None
     except profilecard.PictureError as err:
         error = str(err)
@@ -345,15 +371,38 @@ async def profile_change(message, uid: int, words: list[str]) -> Optional[str]:
             if not profile_store.look(uid).get("bg_file"):
                 return f"You haven't uploaded one. Send `{P}profile background` with a picture attached."
             arg = "upload"
-        elif arg not in profilecard.BACKGROUNDS:
-            return f"Attach a picture to `{P}profile background`, or pick a built-in one: {', '.join(f'`{k}`' for k in profilecard.BACKGROUNDS)}."
+        elif arg not in profilecard.BACKGROUNDS or len(words) > 2:
+            key, error = shop_find(uid, "background", " ".join(words[1:]))
+            if key or error:
+                if key:
+                    shop_use(uid, "background", key)
+                return error
+            return f"Attach a picture to `{P}profile background`, or pick a built-in one: {', '.join(f'`{k}`' for k in profilecard.BACKGROUNDS)}. `{P}shop backgrounds` has more."
         profile_store.set(uid, background=arg)
     elif word == "icon":
         if files:
             return await profile_upload(uid, "icon", files[0])
+        if arg in ("mine", "upload", "my"):
+            if not profile_store.look(uid).get("icon_file"):
+                return f"You haven't uploaded one. Send `{P}profile icon` with a picture attached."
+            profile_store.set(uid, own_icon=True, shop_icon=None)
+            return None
         if arg not in ("avatar", "default", "off", "none"):
-            return f"Attach a picture to `{P}profile icon`, or use `{P}profile icon avatar` for your Discord picture."
-        profile_store.set(uid, own_icon=None)
+            key, error = shop_find(uid, "icon", " ".join(words[1:]))
+            if key or error:
+                if key:
+                    shop_use(uid, "icon", key)
+                return error
+            return f"Attach a picture to `{P}profile icon`, use `{P}profile icon avatar` for your Discord picture, or get one in `{P}shop icons`."
+        profile_store.set(uid, own_icon=None, shop_icon=None)
+    elif word == "title":
+        if arg in ("default", "off", "none", "earned"):
+            profile_store.set(uid, title=None)
+            return None
+        key, error = shop_find(uid, "title", " ".join(words[1:]))
+        if key is None:
+            return error or f"Titles come from `{P}shop titles`. Use one you own like `{P}profile title night owl`, or `{P}profile title default` for the one you earned."
+        shop_use(uid, "title", key)
     elif word in ("color", "colour", "colors", "colours"):
         if len(words) < 3:
             return f"Use `{P}profile color outline #ff8800`. The parts are {', '.join(f'`{p}`' for p in profilecard.PARTS)}."
@@ -380,6 +429,10 @@ def profile_words_ok(words: list[str], has_file: bool) -> bool:
     word, n = words[0], len(words)
     if word in ("edit", "reset", "help"):
         return n == 1
+    if word in ("background", "bg", "icon", "title") and n > 1:
+        found = sa.find(" ".join(words[1:]))
+        if found and found[0] == {"bg": "background"}.get(word, word) or word == "title" and n == 2 and words[1] == "default":
+            return True
     if word in ("background", "bg", "icon"):
         return (n == 1 and has_file) or (n == 2 and words[1] in {*profilecard.BACKGROUNDS, "mine", "upload", "avatar", "default"})
     if word in ("color", "colour", "colors", "colours"):

@@ -1,7 +1,8 @@
 """Pocho coins: who has how many, what games pay, and the daily limits (no Discord code).
 
 data = {uid: {"coins": n, "earned": n (all time), "day": "2026-12-31", "games": coins from games today,
-              "chat": coins from chatting today, "met": {other uid: games against them today}, "sent": coins paid to others today}}
+              "chat": coins from chatting today, "met": {other uid: games against them today}, "sent": coins paid to others today,
+              "owned": ["icon:ghost", ...] bought in the shop}}
 Days change at midnight UTC, like the daily leaderboards.
 """
 from __future__ import annotations
@@ -87,6 +88,29 @@ class Coins:
         row["coins"] = min(MAX_COINS, max(0, row["coins"] + int(amount)))
         self._save()
         return row["coins"]
+
+    # ---- the shop
+    def owned(self, uid: int) -> list[str]:
+        return list(self.data.get(str(int(uid)), {}).get("owned") or [])
+
+    def buy(self, uid: int, item: str, price: int) -> bool:
+        """Take the price and hand over the item in one go. False (and nothing changes) if it's theirs already or too expensive."""
+        if item in self.owned(uid) or price < 0 or self.balance(uid) < price:
+            return False
+        row = self._row(uid)
+        row["coins"] -= price
+        row.setdefault("owned", []).append(item)
+        self._save()
+        return True
+
+    def set_owned(self, uid: int, item: str, on: bool) -> bool:
+        """Give an item for free, or take it away. False if nothing changed."""
+        if (item in self.owned(uid)) == on:
+            return False
+        items = self._row(uid).setdefault("owned", [])
+        items.append(item) if on else items.remove(item)
+        self._save()
+        return True
 
     def pay_problem(self, uid: int, amount: int, limited: bool = True, now: Optional[float] = None) -> str:
         """Why this payment can't go through: "short", "limit", or "" when it can."""
