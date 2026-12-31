@@ -23,14 +23,14 @@ PROFILE_WORDS = {"edit", "background", "bg", "icon", "title", "color", "colour",
                  "new", "list", "use", "switch", "rename", "delete", "prices"}
 
 
-PROFILE_PRICES = {"new": 3000, "edit": 1000, "gif": 5000}      # P coins, only while `P profile prices on`. `P shop price` changes them; "gif" is on top of the others
+PROFILE_PRICES = {"new": 3000, "edit": 1000, "gif": 5000}      # coins, only while `P profile prices on`. `P shop price` changes them; "gif" is on top of the others
 PROFILE_FREE = 2 * 3600         # seconds of free changes after making a custom profile
 PROFILE_EDIT = 30 * 60          # seconds that one payment opens
 
 
 # ---------------- what custom profiles cost
 class ProfileCost(Exception):
-    """This needs P coins first. kind: "new", "edit" or "gif"."""
+    """This needs coins first. kind: "new", "edit" or "gif"."""
 
     def __init__(self, kind: str):
         super().__init__(kind)
@@ -62,7 +62,7 @@ def profile_full_text() -> str:
 
 
 def profile_pay(uid: int, kind: str, name: str = "", copy: bool = False, shown: Optional[int] = None) -> Optional[str]:
-    """Take the P coins and hand over what they pay for. Returns an error text, or None."""
+    """Take the coins and hand over what they pay for. Returns an error text, or None."""
     if kind == "new" and profile_store.full(uid):
         return profile_full_text()
     if kind != "new" and (not profile_store.active(uid)["custom"] or (profile_need(uid) is None if kind == "edit" else profile_store.active(uid)["gif"])):
@@ -89,7 +89,7 @@ def profile_time_text(uid: int) -> str:
 
 
 class ProfilePayView(GuardedView):
-    """Asks before taking P coins, then carries on with what they wanted."""
+    """Asks before taking coins, then carries on with what they wanted."""
 
     def __init__(self, uid: int, kind: str, name: str, copy: bool, then):
         super().__init__(timeout=120)
@@ -746,7 +746,7 @@ class ProfileDeleteView(GuardedView):
 
 def profile_prices_text() -> str:
     p = PROFILE_PRICES
-    return (("Custom profiles cost P coins." if profile_charging() else "Custom profiles are **free** right now. These prices aren't on yet:") +
+    return (("Custom profiles cost coins." if profile_charging() else "Custom profiles are **free** right now. These prices aren't on yet:") +
             f"\n\n**New custom profile:** {coin_text(p['new'])}, with {profile_span(PROFILE_FREE)} of free changes\n**Changing it later:** {coin_text(p['edit'])} for {profile_span(PROFILE_EDIT)}\n"
             f"**Using GIFs on it:** {coin_text(p['gif'])} **extra**, once for each profile. A new profile with GIFs is {coin_text(p['new'] + p['gif'])} in total\n\n"
             "Free: your normal profile with its colours, built-in backgrounds and things from the shop, and switching between profiles.")
@@ -804,7 +804,7 @@ async def profile_manage(message, uid: int, words: list[str]) -> bool:
         if not which["custom"]:
             await say(f"❌ The normal profile can't be deleted. `{P}profile reset` clears it.", "bad")
         else:
-            await say(f"Delete **{which['name']}** and its pictures? You can't undo this, and you don't get P coins back.", view=ProfileDeleteView(uid, which))
+            await say(f"Delete **{which['name']}** and its pictures? You can't undo this, and you don't get coins back.", view=ProfileDeleteView(uid, which))
         return False
     profile_store.switch(uid, which["id"])
     return True

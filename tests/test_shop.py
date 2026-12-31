@@ -30,8 +30,8 @@ def button(v, start): return next(x for x in v.children if getattr(x, "label", "
 look = bot.profile_store.look
 async def main():
     bot.coins.data = {}; bot.profile_store.looks = {}
-    k = await send("p shop"); v = k["view"]; check("0 P coins" in k["embed"].description and len(k["files"]) == 1 and k["embed"].image.url == "attachment://shop.png" and len(v.children) == 2 and v.message is not None, "opens")
-    k = await send("p shop titles"); check("Night Owl" in k["embed"].description and "10,000 P coins" in k["embed"].description and k["files"] == [], "titles")
+    k = await send("p shop"); v = k["view"]; check("0 coins" in k["embed"].description and len(k["files"]) == 1 and k["embed"].image.url == "attachment://shop.png" and len(v.children) == 2 and v.message is not None, "opens")
+    k = await send("p shop titles"); check("Night Owl" in k["embed"].description and "10,000 coins" in k["embed"].description and k["files"] == [], "titles")
     for t in ("p shop icons", "p shop bg"): check((await send(t))["view"].key is None, t)
     k = await send("p buy ghost"); v = k["view"]; check((v.kind, v.key) == ("icon", "ghost") and button(v, "You need 750 more").disabled, "too poor")
     check("nothing called" in (await send("p shop banana"))["embed"].description, "nonsense")

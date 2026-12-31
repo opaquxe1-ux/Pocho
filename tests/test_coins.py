@@ -86,11 +86,11 @@ async def run(text, uid=A):
     x = msg(text, uid); await bot.handle_prefix(x); e = x.channel.send.call_args.kwargs["embed"]; return f"{e.title} {e.description}"
 async def commands():
     reset(); O = bot.OWNER_ID
-    check("0 P coins**" in await run("p coins") and str(A) not in bot.coins.data, "empty wallet"); check("loser" in await run(f"p coins add <@{A}> 500") and bot.coins.balance(A) == 0, "only the owner adds")
+    check("0 coins**" in await run("p coins") and str(A) not in bot.coins.data, "empty wallet"); check("loser" in await run(f"p coins add <@{A}> 500") and bot.coins.balance(A) == 0, "only the owner adds")
     check("500" in await run(f"p coins add <@{A}> 500", O) and "500" in await run("p bal") and "500" in await run(f"p coins <@{A}>", B) and "300" in await run(f"p coins take <@{A}> 200", O), "add, balance, take")
     for bad in ("p coins add x 5", f"p coins add <@{A}> -5", f"p coins add <@{A}> lots"): check("❌" in await run(bad, O), bad)
-    check("300 P coins" in await run("p coins top") and "expert 100" in await run("p coins help") and "❌" in await run("p coins banana"), "top, help, nonsense")
-    t = await run(f"p coins add <@{B}> 1", O); check("got 🪙 **1 P coin**." in t and "→" not in t, "one coin"); t = await run(f"p coins take <@{B}> 50", O); check("lost 🪙 **1 P coin**." in t and "**0** left" in t, "takes what's there"); check("no P coins to take" in await run(f"p coins take <@{B}> 5", O), "nothing to take")
+    check("300 coins" in await run("p coins top") and "expert 100" in await run("p coins help") and "❌" in await run("p coins banana"), "top, help, nonsense")
+    t = await run(f"p coins add <@{B}> 1", O); check("got 🪙 **1 coin**." in t and "→" not in t, "one coin"); t = await run(f"p coins take <@{B}> 50", O); check("lost 🪙 **1 coin**." in t and "**0** left" in t, "takes what's there"); check("no coins to take" in await run(f"p coins take <@{B}> 5", O), "nothing to take")
     check("300" in await run("p coins myid"), "myid")
     i = NS(user=NS(id=A), response=NS(send_message=AsyncMock())); await bot.coins_slash.callback(i, None, None); check("300" in i.response.send_message.call_args.kwargs["embed"].description, "slash"); await bot.coins_slash.callback(i, "top", None); check("Richest" in i.response.send_message.call_args.kwargs["embed"].title, "slash top")
     check(bot.profile_card_data(1, A, "x")["coins"] == 300, "on the profile")

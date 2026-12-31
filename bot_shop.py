@@ -1,4 +1,4 @@
-# `P shop`: backgrounds, icons and titles for the profile, bought with P coins.
+# `P shop`: backgrounds, icons and titles for the profile, bought with coins.
 # This file is run by bot.py (see _include) inside bot.py's own namespace, so it shares every name with it.
 # What's for sale, the prices and the drawings are in shopart.py. What people own is kept with their coins.
 import prices as pr
@@ -53,7 +53,7 @@ def shop_prices_text() -> str:
     p = PROFILE_PRICES
     parts = [f"**Custom profiles**{'' if profile_charging() else ' (free right now)'}\nNew custom profile: **{p['new']:,}**\nChanging it later: **{p['edit']:,}** for {profile_span(PROFILE_EDIT)}\nGIFs: **{p['gif']:,}** extra, once for each profile"]
     parts += [f"**{sa.KINDS[kind]}**\n" + "\n".join(f"{name}: **{price:,}**" for name, price in sa.on_sale(kind).values()) for kind in sa.ITEMS]
-    return "All prices in P coins.\n\n" + "\n\n".join(parts)
+    return "All prices in coins.\n\n" + "\n\n".join(parts)
 
 
 def shop_name(kind: str, key: str) -> str:
@@ -109,7 +109,7 @@ class ShopView(GuardedView):
             return self._profile_button()
         if sa.on_sale(self.kind):
             self._select("Look at one...", [discord.SelectOption(
-                label=name, value=key, description="You own this" if shop_owns(self.uid, self.kind, key) else f"{price:,} P coins", default=key == self.key)
+                label=name, value=key, description="You own this" if shop_owns(self.uid, self.kind, key) else f"{price:,} coins", default=key == self.key)
                 for key, (name, price) in sa.on_sale(self.kind).items()], self.pick_item)
         if self.key is None:
             return
@@ -224,7 +224,7 @@ class ShopView(GuardedView):
         elif coins.buy(self.uid, f"{self.kind}:{self.key}", price):       # refuses if it's already theirs, so a double tap is safe
             self.note = "✅ It's yours!"
         elif not shop_owns(self.uid, self.kind, self.key):
-            self.note = "❌ You don't have enough P coins for this any more."
+            self.note = "❌ You don't have enough coins for this any more."
         await self.show(interaction)
 
     async def use(self, interaction: discord.Interaction) -> None:
@@ -322,7 +322,7 @@ def shop_owner_text(words: list[str]) -> tuple[str, bool]:
         return f"<@{target}> {'already owns' if word == 'give' else 'does not own'} **{name}**.", False
     if word == "take":
         profile_store.strip(target, SHOP_LOOK_KEYS[kind], key)
-    return (f"<@{target}> now owns **{name}**, for free." if word == "give" else f"<@{target}> doesn't own **{name}** any more. They didn't get P coins back."), True
+    return (f"<@{target}> now owns **{name}**, for free." if word == "give" else f"<@{target}> doesn't own **{name}** any more. They didn't get coins back."), True
 
 
 async def shop_open(guild, uid: int, user, rest: str, send) -> tuple[dict, Optional[ShopView]]:
