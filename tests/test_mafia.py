@@ -58,7 +58,7 @@ for _ in range(5): risks.append(g.heal_risk(2, 5)); check(night(g, (2, 5))["dead
 check(risks == [0, .25, .5, .75, .75] and g.heal_risk(3, 5) == 0 and g.heal_risk(2, 6) == 0, f"risk grows per doctor and person {risks}")
 night(g, (2, 6)); check(g.heal_risk(2, 5) == 0, "someone else resets it");
 g = ward(W); night(g, (2, 5)); g.rng.roll = 0.0; r = night(g, (2, 5), (1, 5)); check(r["dead"] == [5] and r["accidents"] == [(2, 5)] and g.cause[5] == "overdose" and not g.overdosed, "accidental overdose isn't on purpose")
-g = ward(W); check(refused(g.pick, 2, 2, "overdose") and not refused(g.pick, 2, 2), "can heal yourself, not overdose yourself")
+g = ward(W); check(g.heal_risk(2, 2) == 0.05 and g.heal_risk(2, 3) == 0, "healing yourself has a 5% risk"); check(refused(g.pick, 2, 2, "overdose") and not refused(g.pick, 2, 2), "can heal yourself, not overdose yourself")
 r = night(g, (2, 5, "overdose")); check(r["dead"] == [5] and g.overdosed == {2: [5]} and g.cause[5] == "overdose", "lethal overdose")
 check(g.revive_chance(2, 5) == m.REVIVE_CHANCE_GUILTY and g.revive_chance(3, 5) == 1, "guilty doctor is bad at it, the clean one isn't")
 check(refused(g.pick, 3, 6, "revive") and 6 in g.targets(3, "revive") and 3 not in g.targets(3, "revive"), "living people are listed, and refused")
@@ -71,6 +71,8 @@ g.leave(8); check(8 not in g.targets(3, "revive"), "people who left can't be rev
 g = ward(W); g.end_night(); g.start_vote()
 for u in (2, 3, 4): g.vote(u, 9)
 g.end_vote(); check(g.cause[9] == "voted" and night(g, (2, 9, "revive"))["revived"] == [9], "voted-out players can come back")
+g = ward(W); g.rng.roll = 0.04; r = night(g, (2, 2)); check(r["dead"] == [2] and r["accidents"] == [(2, 2)] and not g.overdosed, "a self-heal can go wrong")
+g = ward(W); g.rng.roll = 0.06; check(night(g, (2, 2))["dead"] == [] and g.heal_risk(2, 2) == 0.25, "usually fine, and the normal risk takes over")
 g = ward(["mafia"] * 3 + W[1:]); r = night(g, (1, 7), (2, 8), (3, 9), (4, 8)); check(r["dead"] == [7, 9] and r["saved"], "every mafia member has their own kill, a heal stops one")
 g = ward(["mafia"] * 2 + W[1:]); check(night(g, (1, 7), (2, 7))["dead"] == [7], "same pick, one death")
 g = ward(["mafia"] * 2 + W[1:]); check(sorted(night(g, (1, 2), (2, 1))["dead"]) == [1, 2] and g.winner() == "town", "mafia who kill each other lose")
@@ -86,6 +88,7 @@ for _ in range(2): g.end_night(); g.start_vote(); g.end_vote()
 check(g.quiet_rounds == 2, "quiet rounds counted")
 
 # ---------------- fake Discord
+m.SELF_HEAL_RISK = 0     # the full games below must not depend on luck
 class Msg:
     def __init__(self, ch, kw): self.ch, self.kw, self.edits = ch, kw, []
     async def edit(self, **kw): self.edits.append(kw)

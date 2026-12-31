@@ -1043,6 +1043,7 @@ def maf_rules_text() -> str:
     lines += [f"{emoji} **{name}**: {about}" for name, emoji, _s, about in mfa.ROLES.values()]
     risk = ", ".join(f"{round(100 * r)}%" for r in mfa.HEAL_RISK[1:])
     lines += [f"\n**The doctor**\n💉 Healing the same person several nights in a row can kill them: {risk} from the 2nd night on.\n"
+              f"🪞 Healing yourself always has at least a {round(100 * mfa.SELF_HEAL_RISK)}% chance of killing you.\n"
               "✨ Reviving works on anyone who's out, but each doctor can only do it once per game. Picking someone who's alive doesn't use it up.\n"
               f"☠️ A doctor who overdosed someone on purpose only has a {round(100 * mfa.REVIVE_CHANCE_GUILTY)}% chance to revive overdose victims. If the town loses, they're named and shamed.",
               "\n**The mafia**\nEvery mafia member gets their own kill each night, so agree on different people. If two pick the same person, only that one dies. They don't know each other. From 7 players they can press **Message team** in their role window to talk as \"Mafia 1\", \"Mafia 2\"... "

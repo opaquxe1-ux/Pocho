@@ -30,6 +30,7 @@ ROLES = {           # role: (name, emoji, side, what they do)
     "villager": ("Villager", "🧑‍🌾", "town", "No night power. Talk, find the mafia and vote them out."),
 }
 HEAL_RISK = (0.0, 0.25, 0.5, 0.75)      # chance that a heal kills, by how many nights in a row before this one
+SELF_HEAL_RISK = 0.05                    # a doctor healing themselves always risks at least this
 REVIVE_CHANCE = 1.0                     # the normal chance
 REVIVE_CHANCE_GUILTY = 0.25             # overdose victims, for a doctor who overdosed someone on purpose
 NIGHT_ROLES = ("mafia", "doctor", "detective", "vigilante")
@@ -106,7 +107,8 @@ class MafiaGame:
     def heal_risk(self, doctor: int, target: int) -> float:
         """The chance that healing this person tonight kills them."""
         who, nights = self.streaks.get(doctor, (None, 0))
-        return HEAL_RISK[min(nights, len(HEAL_RISK) - 1)] if who == target else 0.0
+        risk = HEAL_RISK[min(nights, len(HEAL_RISK) - 1)] if who == target else 0.0
+        return max(risk, SELF_HEAL_RISK) if target == doctor else risk
 
     def revive_chance(self, doctor: int, target: int) -> float:
         guilty = bool(self.overdosed.get(doctor))
