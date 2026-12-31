@@ -35,8 +35,14 @@ COSMETIC_CHOICES = [app_commands.Choice(name=info["name"], value=item) for item,
 
 
 @cosmetics_slash.command(name="inventory", description="See your cosmetics and what you're wearing")
-async def cosmetics_inventory_cmd(interaction: discord.Interaction):
-    await interaction.response.send_message(embed=cos_inventory_embed(interaction.user.id), ephemeral=True)
+@app_commands.describe(page="Which page to open")
+@app_commands.choices(page=[app_commands.Choice(name=label, value=key) for key, label in INVENTORY_PAGES.items()])
+async def cosmetics_inventory_cmd(interaction: discord.Interaction, page: Optional[str] = None):
+    await interaction.response.defer(ephemeral=True)
+
+    async def send(**kwargs):
+        return await interaction.followup.send(ephemeral=True, wait=True, **kwargs)
+    await inventory_open(interaction.guild, interaction.user.id, interaction.user, send, page or "boards")
 
 
 @cosmetics_slash.command(name="equip", description="Wear a cosmetic")

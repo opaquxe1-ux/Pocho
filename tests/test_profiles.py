@@ -77,4 +77,14 @@ async def main():
     bot.flags.set("noprefix", True)
     for t, ok in (("profile list", 1), ("profile new", 1), ("profile new Gold", 1), ("profile use gold", 1), ("profile prices on", 1), ("profile list is long", 0), ("profile new look is so cool", 0), ("profile use", 0)): check(bool(bot.match_noprefix(msg(t, O))) == bool(ok), "no prefix: " + t)
     p = bot.commands_page(A, "profile"); check("P profile new My name" in p and "prices on" not in p and "prices on" in bot.commands_page(O, "profile") and "prices on" in bot.owner_help_page("coins") and len(bot.commands_page(O, "profile")) < 4000, "help")
+    # the inventory
+    st.looks, st.more, coins.data = {}, {}, {}; st.create(A, "Dark"); coins.set_owned(A, "title:nightowl", True); st.set(A, title="nightowl")
+    s = await go("p inv"); v = s.call_args.kwargs["view"]; check("Chess" in " ".join(f.name for f in s.call_args.kwargs["embed"].fields) and len(v.children) == 1 and "file" not in s.call_args.kwargs, "inventory opens on boards")
+    v.children[0]._values = ["profiles"]; i = inter(); await v.children[0].callback(i); k = i.edit_original_response.call_args.kwargs; f = {x.name: x.value for x in k["embed"].fields}
+    check("✅ **Dark**" in k["embed"].description and f["Titles"] == "✅ Night Owl" and f["Icons"] == "None yet" and len(k["attachments"]) == 1 and len(v.children) == 3, "the profiles page")
+    v.children[0]._values = ["0"]; i = inter(); await v.children[0].callback(i); check(not st.active(A)["custom"] and "✅ **Normal**" in i.edit_original_response.call_args.kwargs["embed"].description and "▫️ Night Owl" in [x.value for x in i.edit_original_response.call_args.kwargs["embed"].fields][2], "switch there")
+    v.children[2]._values = ["boards"]; i = inter(); await v.children[2].callback(i); check(i.edit_original_response.call_args.kwargs["attachments"] == [] and len(v.children) == 1, "and back"); check(not await v.interaction_check(inter(B)), "only yours")
+    s = await go("p inv profiles"); check(s.call_args.kwargs["view"].tab == "profiles" and s.call_args.kwargs.get("file"), "straight to it"); check("P inv profiles" in bot.commands_page(A, "profile"), "help")
+    i = inter(); i.guild = None; i.followup.send = AsyncMock(); await bot.cosmetics_inventory_cmd.callback(i, "profiles"); check(i.followup.send.call_args.kwargs["ephemeral"] and "profiles" in i.followup.send.call_args.kwargs["embed"].title, "slash")
+    for t, ok in (("inv", 1), ("inv profiles", 1), ("inventory check please", 0)): check(bool(bot.match_noprefix(msg(t, O))) == bool(ok), "no prefix: " + t)
 asyncio.run(main()); print("fails=", len(fails)); sys.exit(bool(fails))

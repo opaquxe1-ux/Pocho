@@ -161,6 +161,60 @@ class ShopView(GuardedView):
                 pass
 
 
+# ---------------- the inventory
+INVENTORY_PAGES = {"boards": "Boards and cards", "profiles": "Profiles"}
+INVENTORY_WORDS = {"profile": "profiles", "profiles": "profiles", "boards": "boards", "cosmetics": "boards"}
+
+
+class InventoryView(ProfileListView):
+    """`P inv`: a page for board cosmetics, and one for profiles and what they bought for them."""
+
+    def __init__(self, uid: int, guild_id: int, name: str, user, send, tab: str = "boards"):
+        self.tab = tab
+        super().__init__(uid, guild_id, name, user, send)
+
+    def build(self) -> None:
+        if self.tab == "profiles":
+            super().build()             # the switch menu and the New button
+        else:
+            self.clear_items()
+        s = discord.ui.Select(placeholder="Page", row=4, options=[discord.SelectOption(label=label, value=k, default=k == self.tab) for k, label in INVENTORY_PAGES.items()])
+
+        async def picked(interaction: discord.Interaction):
+            self.tab = s.values[0]
+            await interaction.response.defer()
+            await self.redraw(interaction.edit_original_response)
+        s.callback = picked
+        self.add_item(s)
+
+    async def page(self) -> tuple[discord.Embed, Optional[discord.File]]:
+        if self.tab == "boards":
+            return cos_inventory_embed(self.uid), None
+        e, file = await super().page()
+        e.title = "🎒 Your inventory: profiles"
+        look = profile_store.look(self.uid)
+        for kind, label in sa.KINDS.items():
+            mine = shop_owned(self.uid, kind)
+            e.add_field(name=label, value="\n".join(f"{'✅' if look.get(SHOP_LOOK_KEYS[kind]) == k else '▫️'} {shop_name(kind, k)}" for k in mine) or "None yet", inline=True)
+        e.set_footer(text=f"{PREFIX}profile edit: use these on the profile you're using · {PREFIX}shop: get more")
+        return e, file
+
+    async def redraw(self, edit) -> None:
+        self.build()
+        e, file = await self.page()
+        await edit(embed=e, attachments=[file] if file else [], view=self)
+
+
+async def inventory_open(guild, uid: int, user, send, tab: str = "boards") -> InventoryView:
+    """Send the inventory with `send`."""
+    user = await profile_user(guild, uid, user)
+    name = getattr(user, "display_name", None)
+    view = InventoryView(uid, getattr(guild, "id", 0), name if isinstance(name, str) else await profile_name(guild, uid), user, send, tab)
+    e, file = await view.page()
+    view.message = await send(embed=e, view=view, allowed_mentions=NO_PINGS, **({"file": file} if file else {}))
+    return view
+
+
 def shop_words_ok(command: str, rest: str) -> bool:
     """Is this really a shop command? For no-prefix mode, where "buy me a coffee" is just chat."""
     w = rest.lower().split()
