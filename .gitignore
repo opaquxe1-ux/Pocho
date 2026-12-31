@@ -34,5 +34,7 @@ mafia_stats.json
 mafia_rooms.json
 profiles.json
 prices.json
+panel.json
+previous_version.json
 profile_pictures/
 coins.json

@@ -30,7 +30,13 @@ ITEMS = {
         "themenace": ("The Menace", 1500), "unbeatable": ("Unbeatable", 3000), "pochoroyalty": ("Pocho Royalty", 10000),
     },
 }
+HIDDEN: set[str] = set()         # "icon:ghost": not for sale any more, but people who own it keep it (set by the panel)
+CUSTOM_ICONS: dict = {}          # the owner's own icons, key: function that gives the picture
 KINDS = {"background": "Backgrounds", "icon": "Icons", "title": "Titles"}
+
+
+def on_sale(kind: str) -> dict:
+    return {key: item for key, item in ITEMS[kind].items() if f"{kind}:{key}" not in HIDDEN}
 
 
 def find(text: str):
@@ -347,8 +353,18 @@ _ICONS = {"slime": (_slime, (44, 92, 160), (20, 44, 98)), "ghost": (_ghost, (92,
           "panda": (_panda, (150, 214, 120), (62, 140, 84)), "octopus": (_octopus, (70, 176, 230), (24, 84, 160)), "robot": (_robot, (255, 172, 92), (206, 84, 70))}
 
 
+def icon(key: str):
+    """The picture of an icon, or None if one of the owner's is missing."""
+    if key not in CUSTOM_ICONS:
+        return _drawn_icon(key)
+    try:
+        return CUSTOM_ICONS[key]()
+    except pc.PictureError:
+        return None
+
+
 @lru_cache(maxsize=8)
-def icon(key: str) -> bytes:
+def _drawn_icon(key: str) -> bytes:
     draw, top, bottom = _ICONS[key]
     p = _Pad(top, bottom)
     draw(p)
@@ -362,14 +378,21 @@ def sheet(kind: str) -> bytes:
     """One picture with everything of a kind ("background" or "icon"), with names and prices. Drawn once."""
     tw, th = (300, 169) if kind == "background" else (220, 220)
     gap, foot = 20, 58
-    items = list(ITEMS[kind].items())
-    rows = math.ceil(len(items) / 3)
+    items = list(on_sale(kind).items())
+    rows = max(1, math.ceil(len(items) / 3))
     img = Image.new("RGB", ((gap + 3 * (tw + gap)) * S, (gap + rows * (th + foot + gap)) * S), (24, 24, 36))
     d = ImageDraw.Draw(img, "RGBA")
     for n, (key, (name, price)) in enumerate(items):
         x, y = gap + n % 3 * (tw + gap), gap + n // 3 * (th + foot + gap)
         d.rounded_rectangle(pc._box(x - 4, y - 4, x + tw + 4, y + th + foot), 16 * S, fill=(42, 42, 62))
-        pic = Image.open(io.BytesIO(pc._builtin(key) if kind == "background" else icon(key))).convert("RGB").resize((tw * S, th * S), Image.LANCZOS)
+        try:
+            pic = Image.open(io.BytesIO(pc._builtin(key) if kind == "background" else icon(key))).convert("RGBA")
+        except Exception:               # one of the owner's pictures is missing
+            pic = Image.new("RGBA", (tw, th), (70, 70, 96))
+        pic = pic.resize((tw * S, th * S), Image.LANCZOS)
+        flat = Image.new("RGB", pic.size, (70, 70, 96))
+        flat.paste(pic, (0, 0), pic)
+        pic = flat
         img.paste(pic, (x * S, y * S), pc._round_mask(pic.size, 13))
         pc._text(d, x + 8, y + th + 17, name, 17, (255, 255, 255), shadow=False)
         d.ellipse(pc._box(x + 8, y + th + 31, x + 26, y + th + 49), fill=(255, 200, 60), outline=(190, 130, 20), width=2 * S)

@@ -29,6 +29,7 @@ Environment variables:
   COINS_FILE     (optional) Everyone's coins (default coins.json)
   PROFILES_FILE  (optional) How each player's profile looks (default profiles.json)
   PRICES_FILE    (optional) Prices changed with `P shop price` (default prices.json)
+  PANEL_FILE     (optional) What the owner changed in `P panel` (default panel.json)
   PROFILE_DIR    (optional) Folder for uploaded profile pictures (default profile_pictures)
   MAFIA_ROOMS_FILE (optional) Each server's Mafia channel and who is muted there (default mafia_rooms.json)
   MAFIA_NIGHT_SECONDS, MAFIA_DAY_SECONDS, MAFIA_VOTE_SECONDS (optional) Mafia timers (default 45, 120, 45)
@@ -116,6 +117,7 @@ RATINGS_PATH = os.environ.get("RATINGS_FILE", "ratings.json")
 PREFIXES_PATH = os.environ.get("PREFIXES_FILE", "prefixes.json")
 FLAGS_PATH = os.environ.get("FLAGS_FILE", "flags.json")
 COINS_PATH = os.environ.get("COINS_FILE", "coins.json")
+PANEL_PATH = os.environ.get("PANEL_FILE", "panel.json")
 PRICES_PATH = os.environ.get("PRICES_FILE", "prices.json")
 PROFILES_PATH = os.environ.get("PROFILES_FILE", "profiles.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
@@ -149,7 +151,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"), os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"), PROFILES_PATH, PRICES_PATH, COINS_PATH,
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"), os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"), PROFILES_PATH, PRICES_PATH, PANEL_PATH, COINS_PATH,
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -1575,7 +1577,7 @@ GAME_LABELS = {"pocho": "Pocho", "chess": "Chess", "mines": "Minesweeper", "4row
 
 
 def is_disabled(game: str, cid: int) -> bool:
-    return flags.get(f"off:{game}:{cid}")
+    return flags.get(f"off:{game}:{cid}") or panel_off_text(game) is not None
 
 
 def disabled_list() -> list[tuple[str, int]]:
@@ -1638,6 +1640,8 @@ def channel_busy(cid: int, game: str = "") -> Optional[str]:
 
 def channel_block(cid: int, game: str) -> Optional[str]:
     """An error text when `game` can't start in this channel (turned off, or another game is running)."""
+    if panel_off_text(game):
+        return panel_off_text(game)
     if is_disabled(game, cid):
         return f"🚫 {GAME_LABELS[game]} is turned off in this channel."
     busy = channel_busy(cid, game)
@@ -1897,6 +1901,7 @@ _include("bot_roles")
 _include("bot_mafia")
 _include("bot_coins")
 _include("bot_shop")
+_include("bot_panel")
 
 
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
@@ -2526,7 +2531,7 @@ PREFIX_COMMANDS = {
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup", "coown", "uncoown",
-    "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update",
+    "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update", "rollback", "panel",
     "server", "servers", "tagrole",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
@@ -3000,12 +3005,15 @@ OWNER_HELP = (
     f"`{PREFIX}coins add @user 500`, `{PREFIX}coins take @user 500`: give someone P coins out of nowhere, or take them away\n"
     f"`{PREFIX}shop give @user ghost`, `{PREFIX}shop take @user ghost`: hand out something from the shop for free, or take it away\n"
     f"`{PREFIX}shop price ghost 900`: change a price. `{PREFIX}shop price profile 3000` (a new custom profile), `edit` (changing one later) and `gif` work too, and `default` instead of a number goes back. `{PREFIX}shop prices` lists them all\n"
+    f"`{PREFIX}shop add title 500 Big Boss`: sell something new. For `background` and `icon`, attach a picture. `{PREFIX}shop remove ghost` stops selling something, `{PREFIX}shop restore ghost` brings it back\n"
     f"`{PREFIX}coins @user`: how many P coins they have, and what they earned today. `{PREFIX}coins top` lists the richest\n"
     f"`{PREFIX}coins pay @user 500`: send your own P coins (or `{PREFIX}pay`). You have no daily limit\n"
     f"`{PREFIX}mafia testchat @user`: test only the secret mafia chat, you and one other person\n"
     f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`, `pocho_tester`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
+    f"`{PREFIX}rollback`: an update broke something? This puts the code from before it back, then restarts\n"
+    f"`{PREFIX}panel`: a menu to switch games off everywhere, and change coins, Mafia times, prices and more\n"
     f"`{PREFIX}disable pocho|chess|minesweeper|4row|ttt|bs|mafia [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
     f"`{PREFIX}enable pocho|chess|minesweeper|4row|ttt|bs|mafia [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
     f"`{PREFIX}servers`: every server the bot is in, with its ID\n"
@@ -3354,25 +3362,26 @@ async def handle_restart(message: discord.Message, command: str, tokens: list[st
     force = tokens[:1] == ["force"]
     live = {id(x): x for x in sessions.values() if x.game is not None}
     live.update({id(x): x for x in mafia_tables.values() if x.game is not None})
-    if command == "update":
+    if command in ("update", "rollback"):
+        back = command == "rollback"
         try:
-            names = await asyncio.to_thread(updater.update_sync)
+            names = await asyncio.to_thread(updater.rollback_sync if back else updater.update_sync)
         except UpdateError as err:
             return await say(f"❌ {err}")
         except Exception as err:
-            note_error("update", err)
-            return await say(f"❌ Update failed ({type(err).__name__}). Nothing was changed.")
+            note_error(command, err)
+            return await say(f"❌ That failed ({type(err).__name__}). Nothing was changed.")
         if not names:
             return await say("✅ Already up to date. Nothing to install.")
         if live and not force:
             return await say(
-                f"✅ Installed {', '.join(names)}, but {len(live)} game(s) are running. "
+                f"✅ {'Put back' if back else 'Installed'} {', '.join(names)}, but {len(live)} game(s) are running. "
                 f"Send `{PREFIX}restart force` when you want it to go live."
             )
         notes = ", ".join(names)
         if "requirements.txt" in names:
             notes += " (requirements.txt changed: a new library needs a real deploy on the host)"
-        await say(f"✅ Installed {notes}. Restarting...")
+        await say(f"✅ Put back {notes}. Restarting... Don't run `{PREFIX}update` until the problem is fixed on GitHub, or it comes right back." if back else f"✅ Installed {notes}. Restarting...")
     else:
         if live and not force:
             return await say(
@@ -3614,7 +3623,10 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
         ratings.set_elo(target, int(tokens[1]))
         return await say(f"✅ <@{target}> is now {ratings.rank_name(target)}, {ratings.elo(target)} {RATING_NAME}.")
 
-    if command in ("restart", "update"):
+    if command == "panel":
+        return await panel_prefix(message, rest)
+
+    if command in ("restart", "update", "rollback"):
         return await handle_restart(message, command, tokens, say)
 
     if command == "backup":
@@ -3735,7 +3747,7 @@ def change_prefix(guild_id: int, can_manage: bool, arg: str) -> str:
 # Commands that take extra words. In the owner's no-prefix mode every other command must be sent
 # alone, so a normal sentence that happens to start with "end" or "draw" isn't taken as a command.
 NOPREFIX_WITH_ARGS = {
-    "play", "inv", "inventory", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
+    "play", "panel", "inv", "inventory", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "tagrole", "debug", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
     "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles", "mafia", "coins", "coin", "bal", "balance", "pay", "shop", "buy",
@@ -3780,6 +3792,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None
     if command == "debug" and rest and rest.lower() != "clear":
         return None  # "debug this" is just chat
+    if command == "panel" and rest and rest.lower() not in PANEL_PAGES:
+        return None   # "panel discussion" is just chat
     if command == "restart" and rest and rest.lower() != "force":
         return None  # "restart soon" is just chat
     if rest and command in ("stats", "rank") and not USER_TOKEN.fullmatch(rest.split()[0]):
