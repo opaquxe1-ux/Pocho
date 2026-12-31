@@ -86,10 +86,11 @@ async def run(text, uid=A):
     x = msg(text, uid); await bot.handle_prefix(x); e = x.channel.send.call_args.kwargs["embed"]; return f"{e.title} {e.description}"
 async def commands():
     reset(); O = bot.OWNER_ID
-    check("0** coins" in await run("p coins") and str(A) not in bot.coins.data, "empty wallet"); check("loser" in await run(f"p coins add <@{A}> 500") and bot.coins.balance(A) == 0, "only the owner adds")
+    check("0 P coins**" in await run("p coins") and str(A) not in bot.coins.data, "empty wallet"); check("loser" in await run(f"p coins add <@{A}> 500") and bot.coins.balance(A) == 0, "only the owner adds")
     check("500" in await run(f"p coins add <@{A}> 500", O) and "500" in await run("p bal") and "500" in await run(f"p coins <@{A}>", B) and "300" in await run(f"p coins take <@{A}> 200", O), "add, balance, take")
     for bad in ("p coins add x 5", f"p coins add <@{A}> -5", f"p coins add <@{A}> lots"): check("❌" in await run(bad, O), bad)
-    check(f"<@{A}>: 300" in await run("p coins top") and "expert 100" in await run("p coins help") and "❌" in await run("p coins banana"), "top, help, nonsense")
+    check("300 P coins" in await run("p coins top") and "expert 100" in await run("p coins help") and "❌" in await run("p coins banana"), "top, help, nonsense")
+    t = await run(f"p coins add <@{B}> 1", O); check("got 🪙 **1 P coin**." in t and "→" not in t, "one coin"); t = await run(f"p coins take <@{B}> 50", O); check("lost 🪙 **1 P coin**." in t and "**0** left" in t, "takes what's there"); check("no P coins to take" in await run(f"p coins take <@{B}> 5", O), "nothing to take")
     check("300" in await run("p coins myid"), "myid")
     i = NS(user=NS(id=A), response=NS(send_message=AsyncMock())); await bot.coins_slash.callback(i, None, None); check("300" in i.response.send_message.call_args.kwargs["embed"].description, "slash"); await bot.coins_slash.callback(i, "top", None); check("Richest" in i.response.send_message.call_args.kwargs["embed"].title, "slash top")
     check(bot.profile_card_data(1, A, "x")["coins"] == 300, "on the profile")
@@ -97,13 +98,13 @@ async def paying():
     reset(); O = bot.OWNER_ID; bot.coins.change(A, 3000)
     async def who_(g, uid, user=None): return None if uid == 404000000000000000 else NS(id=uid, bot=uid == 505000000000000000)
     bot.profile_user = who_
-    x = msg(f"p pay <@{B}> 100"); await bot.handle_prefix(x); k = x.channel.send.call_args.kwargs; check(bot.coins.balance(B) == 100 and k["content"] == f"<@{B}>" and "paid" in k["embed"].description, "pay and ping")
+    x = msg(f"p pay <@{B}> 100"); await bot.handle_prefix(x); k = x.channel.send.call_args.kwargs; check(bot.coins.balance(B) == 100 and k["content"] == f"<@{B}>" and "sent" in k["embed"].description, "pay and ping")
     for bad, why in ((f"p pay <@{A}> 5", "yourself"), (f"p pay <@{B}> 99999", "only have"), (f"p pay <@{B}> -5", "Use `"), (f"p pay <@{B}>", "Use `"), ("p pay", "Use `"), (f"p pay <@{B}> 1.5", "Use `"), ("p pay <@404000000000000000> 5", "can't find"), ("p pay <@505000000000000000> 5", "Bots"), (f"p pay <@{B}> 2500", "a day")):
         check(why in await run(bad) and bot.coins.balance(A) == 2900, f"{bad}: {why}")
     bot.blocklist.blacklist(B + 9); check("banned" in await run(f"p pay <@{B + 9}> 5"), "banned people")
     x = msg(f"p coins pay <@{B}> 500"); await bot.handle_prefix(x); v = x.channel.send.call_args.kwargs["view"]; check(bot.coins.balance(B) == 100 and v.message is not None, "big payments ask")
     def inter(uid): return NS(user=NS(id=uid), guild_id=5, response=NS(send_message=AsyncMock(), edit_message=AsyncMock()))
-    check(not await v.interaction_check(inter(B)) and await v.interaction_check(inter(A)), "only the payer"); i = inter(A); await v.send.callback(i); await v.send.callback(inter(A)); check(bot.coins.balance(B) == 600 and bot.coins.balance(A) == 2400 and "paid" in i.response.edit_message.call_args.kwargs["embed"].description, "sent once, even with a double tap")
+    check(not await v.interaction_check(inter(B)) and await v.interaction_check(inter(A)), "only the payer"); i = inter(A); await v.send.callback(i); await v.send.callback(inter(A)); check(bot.coins.balance(B) == 600 and bot.coins.balance(A) == 2400 and "sent" in i.response.edit_message.call_args.kwargs["embed"].description, "sent once, even with a double tap")
     x = msg(f"p pay <@{B}> 1,000"); await bot.handle_prefix(x); v = x.channel.send.call_args.kwargs["view"]; bot.coins.change(A, -2000); i = inter(A); await v.send.callback(i); check(bot.coins.balance(B) == 600 and "only have" in i.response.edit_message.call_args.kwargs["embed"].description, "spent meanwhile")
     x = msg(f"p pay <@{B}> 500", O); bot.coins.change(O, 9000); await bot.handle_prefix(x); v = x.channel.send.call_args.kwargs["view"]; await v.cancel.callback(inter(O)); check(bot.coins.balance(O) == 9000, "cancel")
     x = msg(f"p pay <@{B}> 9000", O); await bot.handle_prefix(x); await x.channel.send.call_args.kwargs["view"].send.callback(inter(O)); check(bot.coins.balance(B) == 9600, "owner has no limit")

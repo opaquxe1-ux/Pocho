@@ -15,8 +15,8 @@ ENTRIES = [
         "version": "4.5",
         "title": "Pay your friends",
         "sections": [
-            ("🪙 Pocho coins", [
-                "Send coins to someone with `P pay @user 100` or `/pay`, up to 2,000 a day. Bigger payments ask you first.",
+            ("🪙 P coins", [
+                "Coins are called P coins now. Send some to a friend with `P pay @user 100` or `/pay`, up to 2,000 a day. Bigger payments ask you first.",
             ]),
         ],
     },
@@ -24,7 +24,7 @@ ENTRIES = [
         "version": "4.4",
         "title": "Coins",
         "sections": [
-            ("🪙 Pocho coins", [
+            ("🪙 P coins", [
                 "You earn coins now! Beat the bot for 10 (easy) to 100 (expert), beat a person for 60, and still get 20% when you lose.",
                 "Chatting in the official server gives you some coins now and then too.",
                 "`P coins` shows yours, `P coins top` the richest players, and `P coins help` how it all works. They're on your profile too.",

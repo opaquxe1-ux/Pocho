@@ -2679,7 +2679,7 @@ COMMAND_PAGES = [
     ("bs", "Battleship", ("bs", "battleship", "ships")),
     ("mafia", "Mafia", ("mafia", "maf", "werewolf")),
     ("profile", "Profile", ("profile", "profiles")),
-    ("coins", "Coins", ("coins", "coin", "money", "balance")),
+    ("coins", "P coins", ("coins", "coin", "money", "balance")),
     ("other", "Settings & more", ("other", "settings", "more", "setting", "misc")),
 ]
 
@@ -2793,11 +2793,11 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             "`/battleship`: the slash version"
         )
     if key == "coins":
-        return (f"**Coins**\n`{P}coins` (or `{P}coins @user`): how many you have, and what you earned today\n"
-                f"`{P}pay @user 100`: send someone coins, up to {cn.DAILY_PAY:,} a day. It asks first from {cn.PAY_ASK} coins\n"
+        return (f"**P coins**\n`{P}coins` (or `{P}coins @user`): how many you have, and what you earned today\n"
+                f"`{P}pay @user 100`: send someone P coins, up to {cn.DAILY_PAY:,} a day. It asks first from {cn.PAY_ASK}\n"
                 f"`{P}coins top`: the richest players\n`{P}coins help`: how to earn them\n"
-                + (f"`{P}coins add @user 500`, `{P}coins take @user 500`: change someone's coins (bot owner only)\n" if uid == OWNER_ID else "")
-                + "`/coins`, `/pay`: the slash versions\n\n" + coins_help_text().replace("**How to earn coins**", "**💰 How to earn them**"))
+                + (f"`{P}coins add @user 500`, `{P}coins take @user 500`: give or take P coins (bot owner only)\n" if uid == OWNER_ID else "")
+                + "`/coins`, `/pay`: the slash versions\n\n" + coins_help_text().replace("**How to earn P coins**", "**💰 How to earn them**"))
     if key == "profile":
         parts = ", ".join(f"`{p}`" for p in profilecard.PARTS)
         text = (
@@ -2951,7 +2951,7 @@ OWNER_HELP = (
     f"`{PREFIX}end 123456789`: end the game in any channel (or just `{PREFIX}end` here)\n"
     f"`{PREFIX}skip`: make a stuck player draw and pass (this channel)\n"
     f"`{PREFIX}kick @user`: remove a player from this channel's game\n"
-    f"`{PREFIX}addemoji name`: attach an image (or paste a custom emoji) to add it to the bot\n"
+    f"`{PREFIX}addemoji name`: attach an image (or paste a custom emoji) to add it to the bot. `pocho_coin` is the P coin emoji\n"
     f"`{PREFIX}emojis`: list the bot's emojis, `{PREFIX}delemoji name` removes one\n"
     f"`{PREFIX}give @user emojis`: let them add emojis (`{PREFIX}take @user emojis` removes it)\n"
     f"`{PREFIX}give @user profiles`, `{PREFIX}take @user profiles`: let someone remove bad profile pictures\n"
@@ -2963,9 +2963,9 @@ OWNER_HELP = (
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}tagrole add @role key [support] Label`: give a role a tag (add `support` to show it only in the support server). `{PREFIX}tagrole remove key`, `{PREFIX}tagrole list`. Emoji slot: `pocho_tag_<key>`\n"
     f"`{PREFIX}mafia test [players] [role] [reveal]`: a practice Mafia game alone against fake players, like `{PREFIX}mafia test 10 jester`. Doesn't count in stats\n"
-    f"`{PREFIX}coins add @user 500`, `{PREFIX}coins take @user 500`: give someone coins out of nowhere, or take them away\n"
-    f"`{PREFIX}coins @user`: how many coins they have, and what they earned today. `{PREFIX}coins top` lists the richest\n"
-    f"`{PREFIX}coins pay @user 500`: send your own coins (or `{PREFIX}pay`). You have no daily limit\n"
+    f"`{PREFIX}coins add @user 500`, `{PREFIX}coins take @user 500`: give someone P coins out of nowhere, or take them away\n"
+    f"`{PREFIX}coins @user`: how many P coins they have, and what they earned today. `{PREFIX}coins top` lists the richest\n"
+    f"`{PREFIX}coins pay @user 500`: send your own P coins (or `{PREFIX}pay`). You have no daily limit\n"
     f"`{PREFIX}mafia testchat @user`: test only the secret mafia chat, you and one other person\n"
     f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`, `pocho_tester`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
@@ -3070,7 +3070,7 @@ OWNER_PAGES = [
     ("games", "Games & ranked", ("games", "game", "ranked", "elo")),
     ("emoji", "Emojis & badges", ("emoji", "emojis", "badges", "roles")),
     ("cos", "Cosmetics", ("cos", "cosmetics", "skins")),
-    ("coins", "Coins & profiles", ("coins", "coin", "profile", "profiles", "money")),
+    ("coins", "P coins & profiles", ("coins", "coin", "profile", "profiles", "money")),
     ("bot", "Bot & servers", ("bot", "servers", "server", "restart")),
 ]
 OWNER_PAGE_OF = {
