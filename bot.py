@@ -3833,6 +3833,16 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
     return command, rest
 
 
+def cant_embed(message) -> bool:
+    """True when the bot surely lacks Embed Links in this channel (unknown counts as fine)."""
+    me = getattr(message.guild, "me", None)
+    try:
+        perms = message.channel.permissions_for(me) if me is not None else None
+    except Exception:
+        return False
+    return getattr(perms, "embed_links", None) is False
+
+
 async def handle_prefix(message: discord.Message) -> bool:
     """Run a prefix command if the message is one. Returns True if it was handled."""
     gid = getattr(message.guild, "id", None)
@@ -3859,6 +3869,14 @@ async def handle_prefix(message: discord.Message) -> bool:
             return True
     elif command not in PREFIX_COMMANDS and command not in EMOJI_COMMANDS:
         return False
+
+    if command != "profile" and cant_embed(message):
+        try:            # plain text on purpose: without this permission every normal answer fails silently
+            await message.channel.send("❌ I can't answer in this channel because I'm missing the **Embed Links** permission here. "
+                                       "A server admin can turn it on for me in this channel's permission settings.")
+        except discord.HTTPException:
+            pass
+        return True
 
     # Command messages stay in the channel (they used to be deleted).
 

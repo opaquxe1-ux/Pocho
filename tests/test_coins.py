@@ -110,7 +110,11 @@ async def paying():
     x = msg(f"p pay <@{B}> 9000", O); await bot.handle_prefix(x); await x.channel.send.call_args.kwargs["view"].send.callback(inter(O)); check(bot.coins.balance(B) == 9600, "owner has no limit")
     i = NS(user=NS(id=A), guild=None, response=NS(defer=AsyncMock()), followup=NS(send=AsyncMock())); await bot.pay_slash.callback(i, NS(id=B), 50); check(bot.coins.balance(B) == 9650, "slash")
     p = bot.owner_help_page("coins"); check("coins add @user" in p and "profile clear" in p and "profile clear" not in bot.owner_help_page("bot") and "`P pay @user 100`" in bot.commands_page(A, "coins"), "help pages")
-async def main(): await games(); await commands(); await paying()
+async def no_embeds():
+    reset(); x = msg("p coins"); x.guild.me = NS(id=1); x.channel.permissions_for = lambda me: NS(embed_links=False)
+    await bot.handle_prefix(x); c = x.channel.send.call_args; check(c.args and "Embed Links" in c.args[0] and "embed" not in c.kwargs, "says why it can't answer")
+    x = msg("p coins"); x.guild.me = NS(id=1); x.channel.permissions_for = lambda me: NS(embed_links=True); await bot.handle_prefix(x); check("embed" in x.channel.send.call_args.kwargs, "normal answer")
+async def main(): await no_embeds(); await games(); await commands(); await paying()
 asyncio.run(main())
 bot.flags.set("noprefix", True)
 for text, ok in (("coins", 1), ("coins top", 1), ("coins are cool", 0), (f"coins <@{A}>", 1), (f"coins add <@{A}> 5", 1), ("balance", 1), ("pay attention", 0), (f"pay <@{A}> 50", 1), (f"coins pay <@{A}> 50", 1), ("pay me 50", 0), ("coins top is nice", 0)): check((bot.match_noprefix(msg(text, bot.OWNER_ID)) is not None) == bool(ok), f"no-prefix {text}")
