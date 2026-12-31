@@ -26,6 +26,7 @@ Environment variables:
   GAMELOG_FILE   (optional) finished games kept for history and replays (default game_log.json)
   SUPPORT_GUILD_ID (optional) The support server's ID. Custom roles (`P role`) only work there; empty turns them off
   MAFIA_STATS_FILE (optional) Mafia results (default mafia_stats.json)
+  COINS_FILE     (optional) Everyone's coins (default coins.json)
   PROFILES_FILE  (optional) How each player's profile looks (default profiles.json)
   PROFILE_DIR    (optional) Folder for uploaded profile pictures (default profile_pictures)
   MAFIA_ROOMS_FILE (optional) Each server's Mafia channel and who is muted there (default mafia_rooms.json)
@@ -113,6 +114,7 @@ HISTORY_PATH = os.environ.get("HISTORY_FILE", "game_history.jsonl")
 RATINGS_PATH = os.environ.get("RATINGS_FILE", "ratings.json")
 PREFIXES_PATH = os.environ.get("PREFIXES_FILE", "prefixes.json")
 FLAGS_PATH = os.environ.get("FLAGS_FILE", "flags.json")
+COINS_PATH = os.environ.get("COINS_FILE", "coins.json")
 PROFILES_PATH = os.environ.get("PROFILES_FILE", "profiles.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
 RESTART_PATH = os.environ.get("RESTART_FILE", "restart.json")
@@ -145,7 +147,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"), os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"), PROFILES_PATH,
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"), os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"), PROFILES_PATH, COINS_PATH,
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -1068,6 +1070,7 @@ async def refresh(s: Session) -> None:
             history.record(s.guild_id, s.channel_id, s.start_players or g.players, g.winner, s.started_at,
                            ranked=s.ranked)
             record_pocho_win(s.start_players or g.players, g.winner)
+        coins_safely("pocho", coin_pocho, s)
     else:
         start_clock(s)  # sets the deadline shown on the table
     new_slots = []
@@ -1427,6 +1430,7 @@ class PochoBot(discord.Client):
             return
         if not message.content:
             return
+        await coin_chat(message)
         if POCHO_WORD.fullmatch(message.content.strip()) and not block_message(message.author.id):
             if await call_pocho(message.channel.id, message.author.id):
                 return
@@ -1881,6 +1885,7 @@ _include("bot_puzzle")
 _include("bot_pochobot")
 _include("bot_roles")
 _include("bot_mafia")
+_include("bot_coins")
 
 
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
@@ -2505,7 +2510,7 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles", "tag", "mafia",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles", "tag", "mafia", "coins", "coin", "bal", "balance",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -2674,6 +2679,7 @@ COMMAND_PAGES = [
     ("bs", "Battleship", ("bs", "battleship", "ships")),
     ("mafia", "Mafia", ("mafia", "maf", "werewolf")),
     ("profile", "Profile", ("profile", "profiles")),
+    ("coins", "Coins", ("coins", "coin", "money", "balance")),
     ("other", "Settings & more", ("other", "settings", "more", "setting", "misc")),
 ]
 
@@ -2714,7 +2720,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}rules`: show the rules\n"
             "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
             "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`.\n"
-            f"Other games and settings: `{P}commands ms`, `chess`, `4row`, `ttt`, `bs`, `mafia`, `profile`, `more` (or use the menu below)"
+            f"Other games and settings: `{P}commands ms`, `chess`, `4row`, `ttt`, `bs`, `mafia`, `profile`, `coins`, `more` (or use the menu below)"
         )
     if key == "ms":
         return (
@@ -2786,6 +2792,11 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}disable bs`, `{P}enable bs`: server admins turn it off or on\n"
             "`/battleship`: the slash version"
         )
+    if key == "coins":
+        return (f"**Coins**\n`{P}coins` (or `{P}coins @user`): how many you have, and what you earned today\n"
+                f"`{P}coins top`: the richest players\n`{P}coins help`: how to earn them\n"
+                + (f"`{P}coins add @user 500`, `{P}coins take @user 500`: change someone's coins (bot owner only)\n" if uid == OWNER_ID else "")
+                + "`/coins`: the slash version\n\n" + coins_help_text().replace("**How to earn coins**", "**💰 How to earn them**"))
     if key == "profile":
         parts = ", ".join(f"`{p}`" for p in profilecard.PARTS)
         text = (
@@ -2858,8 +2869,8 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         "\n**ℹ️ Info**\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}market`: the cosmetics market (coming soon)\n"
-        f"`{P}commands [pocho|ms|chess|4row|ttt|bs|mafia|profile|more]`: this help\n"
-        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/mafia`, `/top` (daily or weekly boards), `/profile`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
+        f"`{P}commands [pocho|ms|chess|4row|ttt|bs|mafia|profile|coins|more]`: this help\n"
+        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/mafia`, `/top` (daily or weekly boards), `/profile`, `/coins`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -2951,6 +2962,7 @@ OWNER_HELP = (
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}tagrole add @role key [support] Label`: give a role a tag (add `support` to show it only in the support server). `{PREFIX}tagrole remove key`, `{PREFIX}tagrole list`. Emoji slot: `pocho_tag_<key>`\n"
     f"`{PREFIX}mafia test [players] [role] [reveal]`: a practice Mafia game alone against fake players, like `{PREFIX}mafia test 10 jester`. Doesn't count in stats\n"
+    f"`{PREFIX}coins add @user 500`, `{PREFIX}coins take @user 500`: change someone's coins\n"
     f"`{PREFIX}mafia testchat @user`: test only the secret mafia chat, you and one other person\n"
     f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`, `pocho_tester`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
@@ -3686,7 +3698,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "tagrole", "debug", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles", "mafia",
+    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles", "mafia", "coins", "coin", "bal", "balance",
 }
 
 
@@ -3773,6 +3785,10 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "tag me" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
+    if command in ("coins", "coin", "bal", "balance") and rest:
+        w = rest.lower().split()
+        if not (len(w) == 1 and (USER_TOKEN.fullmatch(w[0]) or w[0] in COIN_WORDS - {"add", "take"}) or len(w) == 3 and w[0] in ("add", "take") and USER_TOKEN.fullmatch(w[1])):
+            return None   # "coins are cool" is just chat
     if command == "mafia" and rest.lower().split()[:1] == ["test"]:
         return (command, rest) if maf_test_args(rest.split()[1:]) is not None else None
     if command == "mafia" and rest and not (rest.lower().split()[0] in MAFIA_WORDS and len(rest.split()) <= 2
@@ -3934,6 +3950,8 @@ async def handle_prefix(message: discord.Message) -> bool:
         await profile_prefix(message, uid, rest)
     elif command == "puzzle":
         await puzzle_prefix(message, uid, rest)
+    elif command in ("coins", "coin", "bal", "balance"):
+        await coins_prefix(message, uid, rest)
     elif command == "mafia":
         await mafia_prefix(message, uid, rest)
     elif command == "role":

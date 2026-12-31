@@ -149,6 +149,7 @@ def mines_move(uid: int, action: str, text: str) -> tuple[Optional[str], Optiona
     seconds = b.seconds()
     won = b.status == "won"
     new_best = mine_stats.record(uid, b.level, won, seconds)
+    coins_safely("mines", coin_mines, game, won)
     note = f"Cleared in **{ms.format_time(seconds)}**." + (" 🏅 New personal best!" if new_best else "") if won else (
         f"You hit a mine at **{ms.name(b.hit)}** after {ms.format_time(seconds)}."
     )
@@ -337,6 +338,8 @@ async def race_finish(channel, game: MineGame, final: str, extra: str, interacti
     match.winner = winner
     rg = mine_games.get(rival)
     drop_mine_game(game)
+    coins_safely("race", coin_race, winner, rival if winner == me else me, game.channel_id, final == "quit",
+                 max(len(g.board.revealed) for g in (game, rg) if g is not None))
     seconds = game.board.seconds()
     if final == "won":
         mine_note = f"🏁 Cleared in **{ms.format_time(seconds)}**. You win the race against <@{rival}>!"

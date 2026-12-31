@@ -948,6 +948,7 @@ async def maf_run(t: MafiaTable) -> None:
         try:
             mafia_stats.record(g, side)
             period_stats.record_team("mafia", g.players, g.winners(side))
+            coins_safely("mafia", coin_mafia, t, side)
         except Exception as err:
             note_error("mafia stats", err)
     except asyncio.CancelledError:
