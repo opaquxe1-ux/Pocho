@@ -11,7 +11,7 @@ COIN_WORDS = {"top", "lb", "leaderboard", "add", "take", "help", "how", "pay"}
 
 
 def coin_text(amount: int) -> str:
-    return f"{emo('pocho_coin', '🪙')} **{amount:,}**"
+    return f"{emo('pocho_coin', '🪙')} **{amount:,} P coin{'' if amount == 1 else 's'}**"
 
 
 def coin_announce(channel_ids, paid: dict[int, int]) -> None:
@@ -110,10 +110,12 @@ async def coin_chat(message) -> None:
     if match_command(message, message.guild.id) or match_noprefix(message):
         return
     if coins.chat(uid, message.content):
-        try:
-            await message.add_reaction(BOT_COIN_REACTION)
-        except discord.HTTPException:
-            pass
+        for face in dict.fromkeys((emo("pocho_coin", BOT_COIN_REACTION), BOT_COIN_REACTION)):
+            try:
+                await message.add_reaction(face)
+                break
+            except discord.HTTPException:
+                pass        # try the plain coin if the custom one doesn't work
 
 
 BOT_COIN_REACTION = "🪙"
@@ -123,15 +125,15 @@ BOT_COIN_REACTION = "🪙"
 def coins_help_text() -> str:
     b, P = cn.BOT_WIN, PREFIX
     low, high = cn.CHAT_COINS
-    return ("**How to earn coins**\n"
+    return ("**How to earn P coins**\n"
             f"🤖 **Beat the bot:** easy {b['easy']}, medium {b['medium']}, hard {b['hard']}, expert {b['expert']}. Minesweeper pays by level, and Pocho vs the bot counts as medium\n"
             f"👥 **Beat a person:** {cn.PLAYER_WIN}, in every game including Mafia\n"
             f"🥈 **Losing** pays {round(cn.LOSS_SHARE * 100)}% of that, and a **draw** pays {round(cn.DRAW_SHARE * 100)}%\n"
             "⭕ **Tic-Tac-Toe** pays a quarter, because it's so quick\n"
-            f"💬 **Chatting** in the official server: {low} to {high} coins now and then. Look for a 🪙 on your message\n\n"
+            f"💬 **Chatting** in the official server: {low} to {high} P coins now and then. Look for a {emo('pocho_coin', '🪙')} on your message\n\n"
             f"Very short games, walking out and giving up against the bot pay nothing. After {cn.SAME_PERSON_GAMES} games a day with the same person you get {round(cn.SAME_PERSON_SHARE * 100)}%. "
             f"You can earn up to {cn.DAILY_GAMES:,} a day from games and {cn.DAILY_CHAT} from chatting. Days start at midnight UTC.\n\n"
-            f"🎁 **Share them:** `{P}pay @user 100` sends coins to someone, up to {cn.DAILY_PAY:,} a day.\n"
+            f"🎁 **Share them:** `{P}pay @user 100` sends P coins to someone, up to {cn.DAILY_PAY:,} a day.\n"
             f"There's nothing to buy yet, so save them up! `{P}coins top` shows who has the most.")
 
 
@@ -146,12 +148,12 @@ def pay_error(uid: int, target: int, amount: int) -> Optional[str]:
         return f"❌ You only have {coin_text(coins.balance(uid))}."
     if problem == "limit":
         left = cn.DAILY_PAY - coins.info(uid)["sent"]
-        return f"❌ You can send up to {cn.DAILY_PAY:,} coins a day. You have **{left:,}** left for today."
+        return f"❌ You can send up to {cn.DAILY_PAY:,} P coins a day. You have **{left:,}** left for today."
     return None
 
 
 def pay_done_embed(uid: int, target: int, amount: int) -> discord.Embed:
-    return discord.Embed(title="Coins sent", description=f"<@{uid}> paid <@{target}> {coin_text(amount)} coins.\nThey have {coins.balance(uid):,} left.",
+    return discord.Embed(title="P coins sent", description=f"<@{uid}> sent {coin_text(amount)} to <@{target}>.\n\n<@{uid}> has {coins.balance(uid):,} left.",
                          color=discord.Color.green())
 
 
@@ -178,18 +180,18 @@ class PayView(GuardedView):
         error = pay_error(self.uid, self.target, self.amount)       # things may have changed since
         if error is None and not coins.pay(self.uid, self.target, self.amount, self.uid != OWNER_ID):
             error = "❌ That didn't go through. Nothing was sent."
-        e = discord.Embed(title="Coins", description=error, color=discord.Color.red()) if error else pay_done_embed(self.uid, self.target, self.amount)
+        e = discord.Embed(title="P coins", description=error, color=discord.Color.red()) if error else pay_done_embed(self.uid, self.target, self.amount)
         await interaction.response.edit_message(embed=e, view=None)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.stop()
-        await interaction.response.edit_message(embed=discord.Embed(title="Coins", description="Cancelled. Nothing was sent.", color=discord.Color.greyple()), view=None)
+        await interaction.response.edit_message(embed=discord.Embed(title="P coins", description="Cancelled. Nothing was sent.", color=discord.Color.greyple()), view=None)
 
     async def on_timeout(self) -> None:
         if self.message is not None:
             try:
-                await self.message.edit(embed=discord.Embed(title="Coins", description="Nobody pressed Send in time, so nothing was sent.", color=discord.Color.greyple()), view=None)
+                await self.message.edit(embed=discord.Embed(title="P coins", description="Nobody pressed Send in time, so nothing was sent.", color=discord.Color.greyple()), view=None)
             except discord.HTTPException:
                 pass
 
@@ -197,7 +199,7 @@ class PayView(GuardedView):
 async def coins_pay(guild, uid: int, words: list[str]) -> dict:
     """`P pay @user 100`. Returns what to send: an embed, sometimes with buttons or a ping."""
     def no(text: str) -> dict:
-        return {"embed": discord.Embed(title="Coins", description=text, color=discord.Color.red()), "allowed_mentions": NO_PINGS}
+        return {"embed": discord.Embed(title="P coins", description=text, color=discord.Color.red()), "allowed_mentions": NO_PINGS}
     target = parse_user(words[0]) if len(words) == 2 else None
     amount = words[1].replace(",", "") if target else ""
     if not amount.isdigit() or not 0 < int(amount) <= cn.MAX_COINS:
@@ -210,10 +212,10 @@ async def coins_pay(guild, uid: int, words: list[str]) -> dict:
     if person is None:
         return no("❌ I can't find that person.")
     if getattr(person, "bot", False) is True:
-        return no("❌ Bots don't need coins.")
+        return no("❌ Bots don't need P coins.")
     if amount >= cn.PAY_ASK:
         view = PayView(uid, target, amount)
-        return {"embed": discord.Embed(title="Send coins?", description=f"Send {coin_text(amount)} coins to <@{target}>? This can't be undone.", color=discord.Color.orange()),
+        return {"embed": discord.Embed(title="Send P coins?", description=f"Send {coin_text(amount)} to <@{target}>? This can't be undone.", color=discord.Color.orange()),
                 "view": view, "allowed_mentions": NO_PINGS}
     if not coins.pay(uid, target, amount, uid != OWNER_ID):
         return no("❌ That didn't go through. Nothing was sent.")
@@ -229,7 +231,7 @@ async def pay_prefix(message, uid: int, rest: str) -> None:
 
 def coins_text(uid: int) -> str:
     c = coins.info(uid)
-    return (f"**Coins**\n<@{uid}> has {coin_text(c['coins'])} coins.\n\n"
+    return (f"**P coins**\n<@{uid}> has {coin_text(c['coins'])}.\n\n"
             f"Earned today: {c['games']:,} of {cn.DAILY_GAMES:,} from games, {c['chat']} of {cn.DAILY_CHAT} from chatting\n"
             f"Earned in total: {c['earned']:,}\n\n`{PREFIX}coins help` tells you how to earn more.")
 
@@ -237,8 +239,8 @@ def coins_text(uid: int) -> str:
 def coins_top_text() -> str:
     rows = coins.board()
     if not rows:
-        return f"**Richest players**\nNobody has any coins yet. `{PREFIX}coins help` tells you how to earn some."
-    return "**Richest players**\n" + "\n".join(f"{n}. <@{u}>: {c:,}" for n, (u, c) in enumerate(rows, 1))
+        return f"**Richest players**\nNobody has any P coins yet. `{PREFIX}coins help` tells you how to earn some."
+    return "**Richest players**\n" + "\n".join(f"{n}. <@{u}>: {coin_text(c)}" for n, (u, c) in enumerate(rows, 1))
 
 
 def coins_embed(rest: str, uid: int) -> discord.Embed:
@@ -248,14 +250,19 @@ def coins_embed(rest: str, uid: int) -> discord.Embed:
     bad = discord.Color.red()
     if word in ("add", "take"):
         if uid != OWNER_ID:
-            return discord.Embed(title="Coins", description="hahahahaha loser", color=bad)
+            return discord.Embed(title="P coins", description="hahahahaha loser", color=bad)
         target = parse_user(words[1]) if len(words) == 3 else None
         amount = words[2].replace(",", "") if target else ""
         if not amount.isdigit() or not 0 < int(amount) <= cn.MAX_COINS:
-            return discord.Embed(title="Coins", description=f"❌ Use `{PREFIX}coins {word} @user 500`.", color=bad)
+            return discord.Embed(title="P coins", description=f"❌ Use `{PREFIX}coins {word} @user 500`.", color=bad)
         before = coins.balance(target)
         after = coins.change(target, int(amount) if word == "add" else -int(amount))
-        return discord.Embed(title="Coins", description=f"✅ <@{target}>: {before:,} → **{after:,}** coins.", color=discord.Color.green())
+        moved = abs(after - before)         # taking 10 from someone with 3 only takes 3
+        if not moved:
+            return discord.Embed(title="P coins", description=f"<@{target}> has no P coins to take." if word == "take" else f"<@{target}> can't hold any more.", color=bad)
+        if word == "add":
+            return discord.Embed(title="P coins added", description=f"<@{target}> got {coin_text(moved)}.\n\nThey have **{after:,}** now.", color=discord.Color.green())
+        return discord.Embed(title="P coins taken", description=f"<@{target}> lost {coin_text(moved)}.\n\nThey have **{after:,}** left.", color=discord.Color.orange())
     if word in ("top", "lb", "leaderboard"):
         text = coins_top_text()
     elif word in ("help", "how"):
@@ -263,7 +270,7 @@ def coins_embed(rest: str, uid: int) -> discord.Embed:
     else:
         target = parse_user(words[0]) if len(words) == 1 else uid if not words else None
         if target is None:
-            return discord.Embed(title="Coins", description=f"❌ Try `{PREFIX}coins`, `{PREFIX}coins @user`, `{PREFIX}coins top` or `{PREFIX}coins help`.", color=bad)
+            return discord.Embed(title="P coins", description=f"❌ Try `{PREFIX}coins`, `{PREFIX}coins @user`, `{PREFIX}coins top` or `{PREFIX}coins help`.", color=bad)
         text = coins_text(target)
     return info_embeds(text)[0]
 
