@@ -54,17 +54,17 @@ def _panel_price(key: str) -> tuple:
 
 PANEL_SETTINGS = {
     "coins": {
-        "bot_easy": PanelSetting("Beating the easy bot", "P coins", 0, 100000, *_panel_dict(cn.BOT_WIN, "easy")),
-        "bot_medium": PanelSetting("Beating the medium bot", "P coins", 0, 100000, *_panel_dict(cn.BOT_WIN, "medium")),
-        "bot_hard": PanelSetting("Beating the hard bot", "P coins", 0, 100000, *_panel_dict(cn.BOT_WIN, "hard")),
-        "bot_expert": PanelSetting("Beating the expert bot", "P coins", 0, 100000, *_panel_dict(cn.BOT_WIN, "expert")),
-        "player_win": PanelSetting("Beating a person", "P coins", 0, 100000, *_panel_in(cn, "PLAYER_WIN")),
+        "bot_easy": PanelSetting("Beating the easy bot", "coins", 0, 100000, *_panel_dict(cn.BOT_WIN, "easy")),
+        "bot_medium": PanelSetting("Beating the medium bot", "coins", 0, 100000, *_panel_dict(cn.BOT_WIN, "medium")),
+        "bot_hard": PanelSetting("Beating the hard bot", "coins", 0, 100000, *_panel_dict(cn.BOT_WIN, "hard")),
+        "bot_expert": PanelSetting("Beating the expert bot", "coins", 0, 100000, *_panel_dict(cn.BOT_WIN, "expert")),
+        "player_win": PanelSetting("Beating a person", "coins", 0, 100000, *_panel_in(cn, "PLAYER_WIN")),
         "loss_share": PanelSetting("What a loss pays (part of a win)", "%", 0, 100, *_panel_in(cn, "LOSS_SHARE", True)),
-        "daily_games": PanelSetting("Most from games in a day", "P coins", 0, 1000000, *_panel_in(cn, "DAILY_GAMES")),
-        "daily_chat": PanelSetting("Most from chatting in a day", "P coins", 0, 1000000, *_panel_in(cn, "DAILY_CHAT")),
-        "chat_low": PanelSetting("Smallest chat reward", "P coins", 1, 10000, *_panel_chat(0)),
-        "chat_high": PanelSetting("Biggest chat reward", "P coins", 1, 10000, *_panel_chat(1)),
-        "daily_pay": PanelSetting("Most someone can send in a day", "P coins", 0, 10000000, *_panel_in(cn, "DAILY_PAY")),
+        "daily_games": PanelSetting("Most from games in a day", "coins", 0, 1000000, *_panel_in(cn, "DAILY_GAMES")),
+        "daily_chat": PanelSetting("Most from chatting in a day", "coins", 0, 1000000, *_panel_in(cn, "DAILY_CHAT")),
+        "chat_low": PanelSetting("Smallest chat reward", "coins", 1, 10000, *_panel_chat(0)),
+        "chat_high": PanelSetting("Biggest chat reward", "coins", 1, 10000, *_panel_chat(1)),
+        "daily_pay": PanelSetting("Most someone can send in a day", "coins", 0, 10000000, *_panel_in(cn, "DAILY_PAY")),
     },
     "mafia": {
         "maf_night": PanelSetting("Night", "seconds", 20, 600, *_panel_here("MAFIA_NIGHT")),
@@ -81,15 +81,15 @@ PANEL_SETTINGS = {
         "say_pocho": PanelSetting("Time to say Pocho (not ranked)", "seconds", 5, 300, *_panel_here("POCHO_SECONDS")),
     },
     "profiles": {
-        "price_new": PanelSetting("New custom profile", "P coins", 0, 1000000, *_panel_price("new")),
-        "price_edit": PanelSetting("Changing one later", "P coins", 0, 1000000, *_panel_price("edit")),
-        "price_gif": PanelSetting("GIFs on one (extra)", "P coins", 0, 1000000, *_panel_price("gif")),
+        "price_new": PanelSetting("New custom profile", "coins", 0, 1000000, *_panel_price("new")),
+        "price_edit": PanelSetting("Changing one later", "coins", 0, 1000000, *_panel_price("edit")),
+        "price_gif": PanelSetting("GIFs on one (extra)", "coins", 0, 1000000, *_panel_price("gif")),
         "free_time": PanelSetting("Free changes after making one", "minutes", 0, 10080, *_panel_here("PROFILE_FREE", 60)),
         "edit_time": PanelSetting("Time one payment opens", "minutes", 5, 1440, *_panel_here("PROFILE_EDIT", 60)),
         "max_custom": PanelSetting("Custom profiles each", "profiles", 1, 15, *_panel_in(profilestore, "MAX_CUSTOM")),
     },
 }
-PANEL_PAGES = {"games": ("Games on and off", "🎮"), "coins": ("P coins", "🪙"), "mafia": ("Mafia", "🔪"), "pocho": ("Pocho timers", "🃏"),
+PANEL_PAGES = {"games": ("Games on and off", "🎮"), "coins": ("Coins", "🪙"), "mafia": ("Mafia", "🔪"), "pocho": ("Pocho timers", "🃏"),
                "profiles": ("Custom profiles", "🖼️"), "shop": ("Shop", "🛍️"), "bot": ("Update and restart", "⚙️")}
 PANEL_PRICE_KEYS = {"price_new": "new", "price_edit": "edit", "price_gif": "gif"}      # these are kept with the shop's prices
 
@@ -332,7 +332,7 @@ class PanelOffModal(discord.ui.Modal, title="Switch it off"):
 
 class PanelTitleModal(discord.ui.Modal, title="A new title"):
     name = discord.ui.TextInput(label="Title", max_length=20, placeholder="Big Boss")
-    price = discord.ui.TextInput(label="Price in P coins", max_length=12, placeholder="500")
+    price = discord.ui.TextInput(label="Price in coins", max_length=12, placeholder="500")
 
     def __init__(self, view: "PanelView"):
         super().__init__(timeout=600)
@@ -405,7 +405,7 @@ class PanelView(GuardedView):
 
     async def toggle_prices(self, interaction: discord.Interaction) -> None:
         flags.set("profile_prices", not profile_charging())
-        await self.show(interaction, f"✅ Custom profiles {'cost P coins' if profile_charging() else 'are free'} now.")
+        await self.show(interaction, f"✅ Custom profiles {'cost coins' if profile_charging() else 'are free'} now.")
 
     async def add_title(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(PanelTitleModal(self))

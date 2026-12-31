@@ -199,15 +199,15 @@ async def mafia_slash(interaction: discord.Interaction, action: Optional[str] = 
     await interaction.followup.send(embed=e or maf_embed("🔪 Mafia", "Done.", discord.Color.green()), ephemeral=True)
 
 
-@app_commands.command(name="coins", description="Your P coins, the richest players, or how to earn them")
+@app_commands.command(name="coins", description="Your coins, the richest players, or how to earn them")
 @app_commands.describe(show="What to show (default: a balance)", user="Whose balance (default: you)")
-@app_commands.choices(show=[app_commands.Choice(name="richest players", value="top"), app_commands.Choice(name="how to earn P coins", value="help")])
+@app_commands.choices(show=[app_commands.Choice(name="richest players", value="top"), app_commands.Choice(name="how to earn coins", value="help")])
 async def coins_slash(interaction: discord.Interaction, show: Optional[str] = None, user: Optional[discord.User] = None):
     await interaction.response.send_message(embed=coins_embed(show or (str(user.id) if user else ""), interaction.user.id), allowed_mentions=NO_PINGS)
 
 
-@app_commands.command(name="pay", description="Send some of your P coins to someone")
-@app_commands.describe(user="Who gets them", amount="How many P coins")
+@app_commands.command(name="pay", description="Send some of your coins to someone")
+@app_commands.describe(user="Who gets them", amount="How many coins")
 @app_commands.guild_only()
 async def pay_slash(interaction: discord.Interaction, user: discord.User, amount: app_commands.Range[int, 1, 1_000_000_000]):
     await interaction.response.defer()
@@ -217,7 +217,7 @@ async def pay_slash(interaction: discord.Interaction, user: discord.User, amount
         kwargs["view"].message = sent
 
 
-@app_commands.command(name="shop", description="Buy backgrounds, icons and titles for your profile with P coins")
+@app_commands.command(name="shop", description="Buy backgrounds, icons and titles for your profile with coins")
 @app_commands.describe(show="Which part to open")
 @app_commands.choices(show=[app_commands.Choice(name=label, value=key) for key, label in SHOP_PAGES.items()])
 @app_commands.guild_only()

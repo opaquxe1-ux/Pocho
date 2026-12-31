@@ -28,7 +28,7 @@ ENTRIES = [
         "title": "The P shop is open",
         "sections": [
             ("🛍️ P shop", [
-                "Spend your P coins in `P shop`: 6 backgrounds, 6 icons and 9 titles for your profile.",
+                "Spend your coins in `P shop`: 6 backgrounds, 6 icons and 9 titles for your profile.",
                 "Pick something to see it on your own profile before you buy it.",
                 "Things you own are in `P profile edit`. Uploading your own pictures is still free.",
             ]),
@@ -38,8 +38,8 @@ ENTRIES = [
         "version": "4.5",
         "title": "Pay your friends",
         "sections": [
-            ("🪙 P coins", [
-                "Coins are called P coins now. Send some to a friend with `P pay @user 100` or `/pay`, up to 2,000 a day. Bigger payments ask you first.",
+            ("🪙 Coins", [
+                "Send coins to a friend with `P pay @user 100` or `/pay`, up to 2,000 a day. Bigger payments ask you first.",
             ]),
         ],
     },
@@ -47,7 +47,7 @@ ENTRIES = [
         "version": "4.4",
         "title": "Coins",
         "sections": [
-            ("🪙 P coins", [
+            ("🪙 Coins", [
                 "You earn coins now! Beat the bot for 10 (easy) to 100 (expert), beat a person for 60, and still get 20% when you lose.",
                 "Chatting in the official server gives you some coins now and then too.",
                 "`P coins` shows yours, `P coins top` the richest players, and `P coins help` how it all works. They're on your profile too.",
