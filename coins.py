@@ -1,7 +1,7 @@
 """Pocho coins: who has how many, what games pay, and the daily limits (no Discord code).
 
 data = {uid: {"coins": n, "earned": n (all time), "day": "2026-12-31", "games": coins from games today,
-              "chat": coins from chatting today, "met": {other uid: games against them today}}}
+              "chat": coins from chatting today, "met": {other uid: games against them today}, "sent": coins paid to others today}}
 Days change at midnight UTC, like the daily leaderboards.
 """
 from __future__ import annotations
@@ -26,6 +26,8 @@ CHAT_COINS = (5, 15)
 CHAT_CHANCE = 0.35              # each message after the wait has this chance
 CHAT_WAIT = 120                 # seconds between two rewards
 DAILY_CHAT = 200
+DAILY_PAY = 2000                # most coins a day someone can send to others (stops farming on spare accounts)
+PAY_ASK = 500                   # sending this much or more asks first
 MAX_COINS = 1_000_000_000
 
 
@@ -66,7 +68,7 @@ class Coins:
     def _row(self, uid: int, now: Optional[float] = None) -> dict:
         row = self.data.setdefault(str(int(uid)), {"coins": 0, "earned": 0})
         if row.get("day") != today(now):
-            row.update(day=today(now), games=0, chat=0, met={})
+            row.update(day=today(now), games=0, chat=0, met={}, sent=0)
         return row
 
     def balance(self, uid: int) -> int:
@@ -77,7 +79,7 @@ class Coins:
         row = self.data.get(str(int(uid)), {})
         fresh = row.get("day") == today(now)
         return {"coins": row.get("coins", 0), "earned": row.get("earned", 0),
-                "games": row.get("games", 0) if fresh else 0, "chat": row.get("chat", 0) if fresh else 0}
+                "games": row.get("games", 0) if fresh else 0, "chat": row.get("chat", 0) if fresh else 0, "sent": row.get("sent", 0) if fresh else 0}
 
     def change(self, uid: int, amount: int) -> int:
         """The owner's add and take. Never below zero. Returns the new balance."""
@@ -85,6 +87,24 @@ class Coins:
         row["coins"] = min(MAX_COINS, max(0, row["coins"] + int(amount)))
         self._save()
         return row["coins"]
+
+    def pay_problem(self, uid: int, amount: int, limited: bool = True, now: Optional[float] = None) -> str:
+        """Why this payment can't go through: "short", "limit", or "" when it can."""
+        info = self.info(uid, now)
+        if info["coins"] < amount:
+            return "short"
+        return "limit" if limited and info["sent"] + amount > DAILY_PAY else ""
+
+    def pay(self, uid: int, other: int, amount: int, limited: bool = True, now: Optional[float] = None) -> bool:
+        """Move coins from one person to another. False (and nothing moves) if it isn't allowed."""
+        if uid == other or amount <= 0 or self.pay_problem(uid, amount, limited, now):
+            return False
+        a, b = self._row(uid, now), self._row(other, now)
+        a["coins"] -= amount
+        a["sent"] = a.get("sent", 0) + amount
+        b["coins"] = min(MAX_COINS, b["coins"] + amount)
+        self._save()
+        return True
 
     def _earn(self, row: dict, kind: str, amount: int, limit: int) -> int:
         got = max(0, min(amount, limit - row[kind]))

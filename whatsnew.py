@@ -12,6 +12,15 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "4.5",
+        "title": "Pay your friends",
+        "sections": [
+            ("🪙 Pocho coins", [
+                "Send coins to someone with `P pay @user 100` or `/pay`, up to 2,000 a day. Bigger payments ask you first.",
+            ]),
+        ],
+    },
+    {
         "version": "4.4",
         "title": "Coins",
         "sections": [

@@ -7,7 +7,7 @@ import coins as cn
 coins = cn.Coins(COINS_PATH)
 coin_tasks: set = set()         # keeps the little "you got coins" messages alive until they're sent
 COIN_DELAY = 2.5
-COIN_WORDS = {"top", "lb", "leaderboard", "add", "take", "help", "how"}
+COIN_WORDS = {"top", "lb", "leaderboard", "add", "take", "help", "how", "pay"}
 
 
 def coin_text(amount: int) -> str:
@@ -131,7 +131,100 @@ def coins_help_text() -> str:
             f"💬 **Chatting** in the official server: {low} to {high} coins now and then. Look for a 🪙 on your message\n\n"
             f"Very short games, walking out and giving up against the bot pay nothing. After {cn.SAME_PERSON_GAMES} games a day with the same person you get {round(cn.SAME_PERSON_SHARE * 100)}%. "
             f"You can earn up to {cn.DAILY_GAMES:,} a day from games and {cn.DAILY_CHAT} from chatting. Days start at midnight UTC.\n\n"
+            f"🎁 **Share them:** `{P}pay @user 100` sends coins to someone, up to {cn.DAILY_PAY:,} a day.\n"
             f"There's nothing to buy yet, so save them up! `{P}coins top` shows who has the most.")
+
+
+def pay_error(uid: int, target: int, amount: int) -> Optional[str]:
+    """Why someone can't send these coins, or None."""
+    problem = coins.pay_problem(uid, amount, uid != OWNER_ID)
+    if target == uid:
+        return "❌ You can't pay yourself."
+    if block_message(target):
+        return "❌ That person is banned from the bot."
+    if problem == "short":
+        return f"❌ You only have {coin_text(coins.balance(uid))}."
+    if problem == "limit":
+        left = cn.DAILY_PAY - coins.info(uid)["sent"]
+        return f"❌ You can send up to {cn.DAILY_PAY:,} coins a day. You have **{left:,}** left for today."
+    return None
+
+
+def pay_done_embed(uid: int, target: int, amount: int) -> discord.Embed:
+    return discord.Embed(title="Coins sent", description=f"<@{uid}> paid <@{target}> {coin_text(amount)} coins.\nThey have {coins.balance(uid):,} left.",
+                         color=discord.Color.green())
+
+
+class PayView(GuardedView):
+    """Bigger payments ask first, because they can't be undone."""
+
+    def __init__(self, uid: int, target: int, amount: int):
+        super().__init__(timeout=60)
+        self.uid, self.target, self.amount, self.message = uid, target, amount, None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != self.uid:
+            await interaction.response.send_message("This isn't your payment.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Send", style=discord.ButtonStyle.success)
+    async def send(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.is_finished():
+            return
+        self.stop()         # before anything else, so a double tap can't pay twice
+        error = pay_error(self.uid, self.target, self.amount)       # things may have changed since
+        if error is None and not coins.pay(self.uid, self.target, self.amount, self.uid != OWNER_ID):
+            error = "❌ That didn't go through. Nothing was sent."
+        e = discord.Embed(title="Coins", description=error, color=discord.Color.red()) if error else pay_done_embed(self.uid, self.target, self.amount)
+        await interaction.response.edit_message(embed=e, view=None)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(embed=discord.Embed(title="Coins", description="Cancelled. Nothing was sent.", color=discord.Color.greyple()), view=None)
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            try:
+                await self.message.edit(embed=discord.Embed(title="Coins", description="Nobody pressed Send in time, so nothing was sent.", color=discord.Color.greyple()), view=None)
+            except discord.HTTPException:
+                pass
+
+
+async def coins_pay(guild, uid: int, words: list[str]) -> dict:
+    """`P pay @user 100`. Returns what to send: an embed, sometimes with buttons or a ping."""
+    def no(text: str) -> dict:
+        return {"embed": discord.Embed(title="Coins", description=text, color=discord.Color.red()), "allowed_mentions": NO_PINGS}
+    target = parse_user(words[0]) if len(words) == 2 else None
+    amount = words[1].replace(",", "") if target else ""
+    if not amount.isdigit() or not 0 < int(amount) <= cn.MAX_COINS:
+        return no(f"❌ Use `{PREFIX}pay @user 100`.")
+    amount = int(amount)
+    error = pay_error(uid, target, amount)
+    if error:
+        return no(error)
+    person = await profile_user(guild, target)
+    if person is None:
+        return no("❌ I can't find that person.")
+    if getattr(person, "bot", False) is True:
+        return no("❌ Bots don't need coins.")
+    if amount >= cn.PAY_ASK:
+        view = PayView(uid, target, amount)
+        return {"embed": discord.Embed(title="Send coins?", description=f"Send {coin_text(amount)} coins to <@{target}>? This can't be undone.", color=discord.Color.orange()),
+                "view": view, "allowed_mentions": NO_PINGS}
+    if not coins.pay(uid, target, amount, uid != OWNER_ID):
+        return no("❌ That didn't go through. Nothing was sent.")
+    return {"content": f"<@{target}>", "embed": pay_done_embed(uid, target, amount), "allowed_mentions": discord.AllowedMentions(users=[discord.Object(target)])}
+
+
+async def pay_prefix(message, uid: int, rest: str) -> None:
+    kwargs = await coins_pay(message.guild, uid, rest.split())
+    sent = await message.channel.send(**kwargs)
+    if "view" in kwargs:
+        kwargs["view"].message = sent
 
 
 def coins_text(uid: int) -> str:
@@ -176,6 +269,8 @@ def coins_embed(rest: str, uid: int) -> discord.Embed:
 
 
 async def coins_prefix(message, uid: int, rest: str) -> None:
+    if rest.lower().split()[:1] == ["pay"]:
+        return await pay_prefix(message, uid, rest.split(None, 1)[1] if len(rest.split()) > 1 else "")
     e = coins_embed(rest, uid)
     if not e.footer.text:
         e.set_footer(text=footer_for(message.author))
