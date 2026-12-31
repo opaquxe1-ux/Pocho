@@ -28,6 +28,7 @@ Environment variables:
   MAFIA_STATS_FILE (optional) Mafia results (default mafia_stats.json)
   COINS_FILE     (optional) Everyone's coins (default coins.json)
   PROFILES_FILE  (optional) How each player's profile looks (default profiles.json)
+  PRICES_FILE    (optional) Prices changed with `P shop price` (default prices.json)
   PROFILE_DIR    (optional) Folder for uploaded profile pictures (default profile_pictures)
   MAFIA_ROOMS_FILE (optional) Each server's Mafia channel and who is muted there (default mafia_rooms.json)
   MAFIA_NIGHT_SECONDS, MAFIA_DAY_SECONDS, MAFIA_VOTE_SECONDS (optional) Mafia timers (default 45, 120, 45)
@@ -115,6 +116,7 @@ RATINGS_PATH = os.environ.get("RATINGS_FILE", "ratings.json")
 PREFIXES_PATH = os.environ.get("PREFIXES_FILE", "prefixes.json")
 FLAGS_PATH = os.environ.get("FLAGS_FILE", "flags.json")
 COINS_PATH = os.environ.get("COINS_FILE", "coins.json")
+PRICES_PATH = os.environ.get("PRICES_FILE", "prices.json")
 PROFILES_PATH = os.environ.get("PROFILES_FILE", "profiles.json")
 BACKUP_MINUTES = int(os.environ.get("BACKUP_MINUTES", "10"))
 RESTART_PATH = os.environ.get("RESTART_FILE", "restart.json")
@@ -147,7 +149,7 @@ updater = Updater(
 )
 backup = Backup(
     os.environ.get("BACKUP_REPO"), os.environ.get("BACKUP_TOKEN"),
-    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"), os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"), PROFILES_PATH, COINS_PATH,
+    [BLOCKLIST_PATH, ROLES_PATH, HISTORY_PATH, RATINGS_PATH, PREFIXES_PATH, FLAGS_PATH, MINES_PATH, MINES_SETTINGS_PATH, CHESS_PATH, CHESS_STATS_PATH, CHESS_SETTINGS_PATH, WINEMOJI_PATH, COSMETICS_PATH, FOURROW_PATH, FOURROW_STATS_PATH, WINEMOJI_LIB_PATH, os.environ.get("GAMELOG_FILE", "game_log.json"), os.environ.get("PERIODSTATS_FILE", "period_stats.json"), os.environ.get("PUZZLE_FILE", "puzzle_stats.json"), os.environ.get("CUSTOMROLES_FILE", "custom_roles.json"), os.environ.get("ROLETAGS_FILE", "role_tags.json"), os.environ.get("MAFIA_STATS_FILE", "mafia_stats.json"), os.environ.get("MAFIA_ROOMS_FILE", "mafia_rooms.json"), PROFILES_PATH, PRICES_PATH, COINS_PATH,
      os.environ.get("TICTACTOE_FILE", "tictactoe_games.json"), os.environ.get("TICTACTOE_STATS_FILE", "tictactoe_stats.json"),
      os.environ.get("BATTLESHIP_FILE", "battleship_games.json"), os.environ.get("BATTLESHIP_STATS_FILE", "battleship_stats.json")],
 )
@@ -2798,10 +2800,12 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         return (f"**P shop**\n`{P}shop`: buy backgrounds, icons and titles for your profile with P coins. You see each one on your own profile before you pay\n"
                 f"`{P}shop backgrounds`, `{P}shop icons`, `{P}shop titles`: open one part of it\n"
                 f"`{P}shop profiles`: get a custom profile, for your own pictures\n"
+                f"`{P}shop prices`: every price in one list\n"
                 f"`{P}shop ghost` (or `{P}buy ghost`): go straight to one thing\n"
                 f"`{P}profile background ocean`, `{P}profile icon ghost`, `{P}profile title night owl`: use something you own. `{P}profile edit` has menus for them too\n"
                 f"`{P}inv profiles`: everything you own for your profile\n"
-                + (f"`{P}shop give @user ghost`, `{P}shop take @user ghost`: hand something out for free, or take it away (bot owner only)\n" if uid == OWNER_ID else "")
+                + (f"`{P}shop give @user ghost`, `{P}shop take @user ghost`: hand something out for free, or take it away (bot owner only)\n"
+                   f"`{P}shop price ghost 900`: change a price. Also for `profile`, `edit` and `gif` (bot owner only)\n" if uid == OWNER_ID else "")
                 + f"`/shop`: the slash version\n\n`{P}coins help` tells you how to earn P coins. `{P}profile prices` shows what custom profiles cost.")
     if key == "coins":
         return (f"**P coins**\n`{P}coins` (or `{P}coins @user`): how many you have, and what you earned today\n"
@@ -2987,6 +2991,7 @@ OWNER_HELP = (
     f"`{PREFIX}profile prices on`, `{PREFIX}profile prices off`: charge P coins for custom profiles or not\n"
     f"`{PREFIX}coins add @user 500`, `{PREFIX}coins take @user 500`: give someone P coins out of nowhere, or take them away\n"
     f"`{PREFIX}shop give @user ghost`, `{PREFIX}shop take @user ghost`: hand out something from the shop for free, or take it away\n"
+    f"`{PREFIX}shop price ghost 900`: change a price. `{PREFIX}shop price profile 3000` (a new custom profile), `edit` (changing one later) and `gif` work too, and `default` instead of a number goes back. `{PREFIX}shop prices` lists them all\n"
     f"`{PREFIX}coins @user`: how many P coins they have, and what they earned today. `{PREFIX}coins top` lists the richest\n"
     f"`{PREFIX}coins pay @user 500`: send your own P coins (or `{PREFIX}pay`). You have no daily limit\n"
     f"`{PREFIX}mafia testchat @user`: test only the secret mafia chat, you and one other person\n"

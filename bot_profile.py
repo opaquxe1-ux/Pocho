@@ -23,7 +23,7 @@ PROFILE_WORDS = {"edit", "background", "bg", "icon", "title", "color", "colour",
                  "new", "list", "use", "switch", "rename", "delete", "prices"}
 
 
-PROFILE_PRICES = {"new": 3000, "edit": 1000, "gif": 2000}      # P coins, only while `P profile prices on`
+PROFILE_PRICES = {"new": 3000, "edit": 1000, "gif": 5000}      # P coins, only while `P profile prices on`. `P shop price` changes them; "gif" is on top of the others
 PROFILE_FREE = 2 * 3600         # seconds of free changes after making a custom profile
 PROFILE_EDIT = 30 * 60          # seconds that one payment opens
 
@@ -55,12 +55,14 @@ def profile_full_text() -> str:
     return f"You already have {profilestore.MAX_CUSTOM} custom profiles, which is the most. Delete one with `{PREFIX}profile delete <name>`."
 
 
-def profile_pay(uid: int, kind: str, name: str = "", copy: bool = False) -> Optional[str]:
+def profile_pay(uid: int, kind: str, name: str = "", copy: bool = False, shown: Optional[int] = None) -> Optional[str]:
     """Take the P coins and hand over what they pay for. Returns an error text, or None."""
     if kind == "new" and profile_store.full(uid):
         return profile_full_text()
     if kind != "new" and (not profile_store.active(uid)["custom"] or (profile_need(uid) is None if kind == "edit" else profile_store.active(uid)["gif"])):
         return None                     # already paid, or they switched to the normal profile meanwhile
+    if shown is not None and profile_charging() and PROFILE_PRICES[kind] != shown:
+        return "The price changed just now, so nothing was paid. Try again."
     if profile_charging() and not coins.spend(uid, PROFILE_PRICES[kind]):
         return f"That costs {coin_text(PROFILE_PRICES[kind])} and you have {coin_text(coins.balance(uid))}. `{PREFIX}coins help` tells you how to earn more."
     if kind == "new":
@@ -87,7 +89,8 @@ class ProfilePayView(GuardedView):
         super().__init__(timeout=120)
         self.uid, self.kind, self.name, self.copy, self.then, self.message = uid, kind, name, copy, then, None
         self.profile = profile_store.active(uid)["id"]
-        self.pay.label = f"Pay {PROFILE_PRICES[kind]:,}"
+        self.price = PROFILE_PRICES[kind]
+        self.pay.label = f"Pay {self.price:,}"
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if not await super().interaction_check(interaction):
@@ -105,10 +108,10 @@ class ProfilePayView(GuardedView):
         if profile_store.active(self.uid)["id"] != self.profile:
             error = "You switched to another profile, so nothing was paid. Try again."
         else:
-            error = profile_pay(self.uid, self.kind, self.name, self.copy)
+            error = profile_pay(self.uid, self.kind, self.name, self.copy, self.price)
         text = f"❌ {error}" if error else {
             "new": f"✅ **{discord.utils.escape_markdown(profile_store.active(self.uid)['name'])}** is yours. {profile_time_text(self.uid)}",
-            "edit": f"✅ Unlocked. {profile_time_text(self.uid)}", "gif": "✅ This profile can have moving pictures now."}[self.kind]
+            "edit": f"✅ Unlocked. {profile_time_text(self.uid)}", "gif": "✅ This profile can have GIFs now."}[self.kind]
         await interaction.response.edit_message(embed=profile_embed(text, "bad" if error else "ok"), view=None)
         if not error:
             await self.then()
@@ -142,7 +145,7 @@ async def profile_ask(send, uid: int, kind: str, then, name: str = "", copy: boo
     text = {"new": f"A new custom profile costs {coin_text(price)}. You can change it for free for the first {PROFILE_FREE // 3600} hours. "
                    f"After that, {PROFILE_EDIT // 60} minutes of changes cost {coin_text(PROFILE_PRICES['edit'])}.",
             "edit": f"The free time for **{now}** is over. {coin_text(price)} lets you change everything on it for {PROFILE_EDIT // 60} minutes.",
-            "gif": f"Moving pictures cost {coin_text(price)} extra, once for **{now}**."}[kind] + f"\n\nYou have {coin_text(have)}."
+            "gif": f"Using GIFs costs {coin_text(price)} extra. You pay it once, and then **{now}** can have as many as you like."}[kind] + f"\n\nYou have {coin_text(have)}."
     if have < price:
         return await say(f"{text} You need {price - have:,} more.", True) and None
     view = ProfilePayView(uid, kind, name, copy, then)
@@ -737,7 +740,7 @@ def profile_prices_text() -> str:
     p = PROFILE_PRICES
     return (("Custom profiles cost P coins." if profile_charging() else "Custom profiles are **free** right now. These prices aren't on yet:") +
             f"\n\n**New custom profile:** {coin_text(p['new'])}, with {PROFILE_FREE // 3600} hours of free changes\n**Changing it later:** {coin_text(p['edit'])} for {PROFILE_EDIT // 60} minutes\n"
-            f"**Moving pictures:** {coin_text(p['gif'])}, once for each profile\n\n"
+            f"**Using GIFs on it:** {coin_text(p['gif'])} **extra**, once for each profile. A new profile with GIFs is {coin_text(p['new'] + p['gif'])} in total\n\n"
             "Free: your normal profile with its colours, built-in backgrounds and things from the shop, and switching between profiles.")
 
 

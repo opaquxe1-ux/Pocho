@@ -70,8 +70,20 @@ async def main():
     await send(f"p shop take <@{A}> ghost", O); check("shop_icon" not in look(A) and not bot.shop_owns(A, "icon", "ghost"), "take also takes it off"); check("❌" in (await send(f"p shop take <@{A}> banana", O))["embed"].description and "❌" in (await send("p shop give", O))["embed"].description, "nonsense give")
     await send("p profile reset"); check(bot.shop_owns(A, "background", "royal"), "a reset keeps what you bought")
     i = inter(); i.guild = None; i.followup.send = AsyncMock(); await bot.shop_slash.callback(i, "icon"); check(i.followup.send.call_args.kwargs["view"].kind == "icon", "slash")
+    # changing prices
+    async def price(t, uid=O): return (await send("p shop price " + t, uid))["embed"].description
+    check("loser" in await price("ghost 1", A) and sa.ITEMS["icon"]["ghost"][1] == 750, "prices: owner only"); old = sa.sheet("icon"); v = (await send("p shop cat", B))["view"]; bot.coins.data[str(B)] = {"coins": 5000, "earned": 0}
+    check("900" in await price("ghost 900") and sa.ITEMS["icon"]["ghost"] == ("Ghost", 900) and sa.sheet("icon") != old and "2,500" in await price("cat 2,500"), "a new price, on the picture too")
+    v.build = lambda: None; await v.buy(inter(B)); check(bot.coins.balance(B) == 5000 and "price changed" in v.note, "nobody pays more than the button said")
+    check("GIFs" in await price("gif 6000") and bot.PROFILE_PRICES["gif"] == 6000 and "4,000" in await price("custom profile 4000") and "4,000" in bot.profile_prices_text() and "night" not in await price("night owl 10") and sa.ITEMS["title"]["nightowl"][1] == 10, "profile prices and names with spaces")
+    for t in ("", "ghost", "ghost -5", "banana 5", "ghost lots", "5"): check("❌" in await price(t), "bad price: " + t)
+    fresh = bot.pr.Prices(bot.PRICES_PATH); check(fresh.data == {"icon:ghost": 900, "icon:cat": 2500, "profile:gif": 6000, "profile:new": 4000, "title:nightowl": 10}, "saved")
+    t = (await send("p shop prices"))["embed"].description; check("Ghost: **900**" in t and "GIFs: **6,000** extra" in t and len(t) < 4000, "the list")
+    v = bot.ProfilePayView(B, "new", "", False, None); bot.flags.set("profile_prices", True); await price("profile 4500"); i = inter(B); i.response.edit_message = AsyncMock(); await v.pay.callback(i); check(bot.coins.balance(B) == 5000 and "price changed" in i.response.edit_message.call_args.kwargs["embed"].description, "the same for profiles"); bot.flags.set("profile_prices", False)
+    for t in ("ghost", "cat", "gif", "profile", "night owl"): await price(t + " default")
+    check(bot.pr.Prices(bot.PRICES_PATH).data == {} and sa.ITEMS["icon"]["ghost"][1] == 750 and bot.PROFILE_PRICES == {"new": 3000, "edit": 1000, "gif": 5000}, "default")
     bot.flags.set("noprefix", True)
-    for t, ok in (("shop", 1), ("shop icons", 1), ("shop profiles", 1), ("buy custom profile", 1), ("buy a custom profile pls", 0), ("shop night owl", 1), ("buy ghost", 1), ("buy me a coffee", 0), ("shop is open", 0), (f"shop give <@{A}> cat", 1), ("profile title night owl", 1), ("profile title is cool", 0), ("profile bg cherry blossom", 1)):
+    for t, ok in (("shop", 1), ("shop icons", 1), ("shop prices", 1), ("shop price ghost 900", 1), ("shop price is too high", 0), ("shop profiles", 1), ("buy custom profile", 1), ("buy a custom profile pls", 0), ("shop night owl", 1), ("buy ghost", 1), ("buy me a coffee", 0), ("shop is open", 0), (f"shop give <@{A}> cat", 1), ("profile title night owl", 1), ("profile title is cool", 0), ("profile bg cherry blossom", 1)):
         check(bool(bot.match_noprefix(msg(t, O))) == bool(ok), "no prefix: " + t)
     check("P shop give" in bot.owner_help_page("coins") and "P shop icons" in bot.commands_page(A, "shop") and "give" not in bot.commands_page(A, "shop") and "P shop" in bot.coins_help_text(), "help")
 asyncio.run(main()); print("fails=", len(fails)); sys.exit(bool(fails))
