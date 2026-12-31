@@ -118,6 +118,27 @@ class ProfileStore:
         except (OSError, TypeError):
             return None
 
+    # ---- finished moving cards, so showing the same one again is instant
+    CACHE_FILES = 30
+
+    def cached(self, uid: int, key: str) -> Optional[bytes]:
+        return self.read(f"cache_{int(uid)}_{key}.gif")
+
+    def cache(self, uid: int, key: str, data: bytes) -> None:
+        """Keep one finished card per player, and only the newest ones overall. Losing them costs nothing."""
+        try:
+            os.makedirs(self.folder, exist_ok=True)
+            for name in os.listdir(self.folder):
+                if name.startswith(f"cache_{int(uid)}_"):
+                    os.remove(self.file_path(name))
+            with open(self.file_path(f"cache_{int(uid)}_{key}.gif"), "wb") as f:
+                f.write(data)
+            old = sorted((n for n in os.listdir(self.folder) if n.startswith("cache_")), key=lambda n: os.path.getmtime(self.file_path(n)))
+            for name in old[:-self.CACHE_FILES]:
+                os.remove(self.file_path(name))
+        except OSError as err:
+            print(f"Couldn't cache a profile: {err}")
+
     # ---- backup
     def files(self) -> list[str]:
         return [look[k] for look in list(self.looks.values()) for k in ("bg_file", "icon_file") if look.get(k)]

@@ -39,6 +39,23 @@ for bad, why in ((b"not a picture", "can't read"), (pic((20, 20)), "too small"),
     except pc.PictureError as err: check(why in str(err), f"{why}: {err}")
 check(len(pc.prepare_background(pic((6000, 4000), fmt="JPEG"))) > 0, "big phone photos are fine")
 for f in ("GIF", "WEBP"): pc.prepare_background(pic(fmt=f))
+# moving pictures
+def movie(colors, ms=100, size=(200, 200), fmt="GIF", mode="RGB"):
+    fr = [Image.new(mode, size, c) for c in colors]; b = io.BytesIO(); fr[0].save(b, fmt, save_all=True, append_images=fr[1:], duration=ms, loop=0); return b.getvalue()
+RGBC = [(220, 20, 20), (20, 200, 40), (30, 30, 230)]
+mv = pc.prepare_background(movie(RGBC)); check(pc.is_animated(mv) and len(pc._unpack(mv)) == 3 and not pc.is_animated(pc.prepare_background(movie([RGBC[0]] * 3))), "GIF keeps its frames, one that never changes is a still")
+check(len(pc._unpack(pc.prepare_background(movie(RGBC * 40)))) == pc.MAX_FRAMES and len(pc._unpack(pc.prepare_icon(movie(RGBC, 300)))) == 9 and len(pc._unpack(pc.prepare_icon(movie(RGBC * 4, 50)))) == 6, "4 seconds at most, right speed")
+check(pc.is_animated(pc.prepare_icon(movie(RGBC, fmt="WEBP"))) and pc.is_animated(pc.prepare_icon(movie(RGBC, fmt="PNG"))), "moving WEBP and PNG")
+def gif(data): return Image.open(io.BytesIO(data))
+def at(img, n, xy): img.seek(n); return img.convert("RGB").getpixel(xy)
+g = gif(pc.render_animated(CARD, {"background": mv, "colors": {"outline": 0xFF8800}})); check(g.format == "GIF" and g.n_frames == 3 and g.size == (800, 450) and g.info["duration"] == 100 and g.info.get("loop") == 0, "card GIF")
+check(all(near(at(g, n, (5, 5)), c, 25) for n, c in enumerate(RGBC)) and at(g, 0, (300, 300)) != at(g, 1, (300, 300)), "background moves")
+still = pixels(pc.render(CARD, {"background": mv, "colors": {"outline": 0xFF8800}})).resize((800, 450)); g.seek(0); a_ = g.convert("RGB")
+check(all(near(still.getpixel(xy), a_.getpixel(xy), 30) for xy in ((60, 350), (150, 380), (700, 380), (10, 400))), "a moving card looks like the still one")
+g = gif(pc.render_animated(CARD, {"background": "meadow", "icon": pc.prepare_icon(movie(RGBC[:2])), "box": True})); check(g.n_frames == 2 and near(at(g, 0, (400, 210)), RGBC[0], 25) and near(at(g, 1, (400, 210)), RGBC[1], 25) and near(at(g, 0, (5, 5)), at(g, 1, (5, 5)), 3), "only the icon moves")
+g = gif(pc.render_animated(CARD, {"background": mv, "icon": pc.prepare_icon(movie(RGBC[:2]))})); check(g.n_frames == 6, "two loops that both close")
+import random as _r; noise = [Image.frombytes("RGB", (400, 225), _r.Random(i).randbytes(400 * 225 * 3)) for i in range(8)]; b_ = io.BytesIO(); noise[0].save(b_, "GIF", save_all=True, append_images=noise[1:] * 5, duration=100, loop=0)
+big = pc.render_animated(CARD, {"background": pc.prepare_background(b_.getvalue())}, max_bytes=2_000_000); check(len(big) <= 2_000_000, f"stays under the limit {len(big)}")
 check(pc.readable("𝓙𝓪𝓬𝓴 🦊 Ж★ × é") == "Jack Ж★ × é" and pc.readable("محمد🎉") == "", "names")
 for nm in ("محمد", "", "W" * 90, "👑"): pc.render({"name": nm, "fallback": "", "title": "x" * 80, "badges": [], "stats": []}, {"background": "midnight"})
 
@@ -95,7 +112,7 @@ async def main():
     m = await go("p profile <@5>".replace("5", "555555555555555555")); check(shown(m), "other people unaffected")
     m = await go("p profile icon avatar"); check(near(shown(m).getpixel((512, 268)), (200, 0, 200)) and store.look(5).get("icon_file"), "back to the avatar, upload kept")
     before = dict(store.look(5))
-    for text, files, why in (("p profile background", [], "Attach a picture"), ("p profile background", [att(b"junk")], "can't read"), ("p profile icon", [att(pic(), 9 * 1024 * 1024)], "too big"),
+    for text, files, why in (("p profile background", [], "Attach a picture"), ("p profile background", [att(b"junk")], "can't read"), ("p profile icon", [att(pic(), 11 * 1024 * 1024)], "too big"),
                              ("p profile color hat red", [], "Pick a part"), ("p profile color name glitter", [], "don't know that colour"), ("p profile opacity 200", [], "number from 0"), ("p profile box maybe", [], "box on")):
         m = await go(text, files=files); check(why in words(m) and store.look(5) == before, f"{text}: {words(m)}")
     m = msg("p profile icon", files=[att(pic())]); bot.profile_uploaded[5] = bot.time.monotonic(); await bot.handle_prefix(m); check("Slow down" in words(m), "upload limit")
@@ -105,6 +122,15 @@ async def main():
     await go("p profile opacity 30%"); await go("p profile box on"); check(store.look(5)["opacity"] == 30 and store.look(5)["box"] is True, "opacity and box")
     await go("p profile box off"); await go("p profile background neon"); check("box" not in store.look(5) and store.look(5)["background"] == "neon", "built-in background")
     await go("p profile background mine"); check(store.look(5)["background"] == "upload", "back to the upload")
+    # GIFs through the bot
+    m = await go("p profile background", files=[att(movie(RGBC))]); f = m.channel.send.call_args.kwargs["file"]; check(f.filename == "profile.gif" and gif(f.fp.read()).n_frames == 3, "moving card sent as a GIF")
+    caches = [n for n in os.listdir(store.folder) if n.startswith("cache_")]; real, calls = pc.render_animated, []; pc.render_animated = lambda *a: calls.append(1) or real(*a)
+    m = await go("p profile"); check(len(caches) == 1 and not calls and m.channel.send.call_args.kwargs["file"].filename == "profile.gif", "second time comes from the cache")
+    await go("p profile color name red"); check(len(calls) == 1 and len([n for n in os.listdir(store.folder) if n.startswith("cache_")]) == 1, "a change draws it again, one file kept"); pc.render_animated = real
+    m = await go("p profile edit"); check(m.channel.send.call_args.kwargs["file"].filename == "profile.png", "menu is still"); await go("p profile color name default")
+    store.CACHE_FILES = 2; [store.cache(n, "k", b"x") for n in range(1, 5)]; check(len([n for n in os.listdir(store.folder) if n.startswith("cache_")]) == 2, "cache stays small")
+    for n in os.listdir(store.folder):
+        if n.startswith("cache_"): os.remove(store.file_path(n))
     # the menu
     m = await go("p profile edit"); view = m.channel.send.call_args.kwargs["view"]; check(shown(m), "menu shows the picture")
     i = Inter(6); check(not await view.interaction_check(i) and i.response.send_message.called, "only its owner"); check(await view.interaction_check(Inter()), "owner allowed")

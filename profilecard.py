@@ -4,15 +4,17 @@
     card = {"name", "title", "badges": [kind, ...], "stats": [{"game", "value", "detail", "accent"}, ... up to 8, four per side]}
     look = {"background": a built-in key or picture bytes, "icon": picture bytes or None, "own_icon": bool,
             "colors": {part: 0xRRGGBB}, "opacity": 0-100, "box": bool}
+`render_animated(card, look)` does the same for a moving background or icon and returns a GIF.
 `prepare_background` and `prepare_icon` turn an uploaded file into the small picture that is kept.
 """
 import io
+import json
 import math
 import random
 import unicodedata
 from functools import lru_cache
 
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 import profile_fonts as pf
 
@@ -64,8 +66,79 @@ def _open(data: bytes, size: tuple[int, int]) -> Image.Image:
         raise PictureError("I can't read that file. Send a PNG, JPG, WEBP or GIF picture.") from None
 
 
+# A moving picture is kept as our own little file: MAGIC, a line of JSON with the length of each frame, then the frames.
+# Every frame is shown for TICK milliseconds, so two moving pictures always line up.
+MAGIC = b"POCHOANIM1\n"
+TICK, MAX_FRAMES = 100, 40      # 10 a second, up to 4 seconds
+ANIM_W, ANIM_H, ANIM_ICON = 800, 450, 300
+MAX_ANIM_PIXELS = 4_200_000
+
+
+def is_animated(data) -> bool:
+    return isinstance(data, bytes) and data.startswith(MAGIC)
+
+
+def _pack(frames: list[bytes]) -> bytes:
+    return MAGIC + json.dumps([len(f) for f in frames]).encode() + b"\n" + b"".join(frames)
+
+
+def _unpack(data: bytes) -> list[bytes]:
+    head, _, body = data[len(MAGIC):].partition(b"\n")
+    out, at = [], 0
+    for size in json.loads(head):
+        out.append(body[at:at + size])
+        at += size
+    return out
+
+
+def first_frame(data):
+    """A still picture from a moving one (anything else is returned as it is)."""
+    return _unpack(data)[0] if is_animated(data) else data
+
+
+def _moving(data: bytes, size: tuple[int, int], keep_alpha: bool):
+    """The packed frames of a GIF, WEBP or PNG that moves, or None when it's a still picture."""
+    try:
+        img = Image.open(io.BytesIO(data))
+        if getattr(img, "n_frames", 1) < 2:
+            return None
+        if img.size[0] * img.size[1] > MAX_ANIM_PIXELS:
+            raise PictureError("That moving picture is too large. Try one under 2000 by 2000 pixels.")
+        if min(img.size) < 32:
+            raise PictureError("That picture is too small.")
+        frames, clock, last = [], 0, None
+        for n in range(min(img.n_frames, 600)):
+            img.seek(n)
+            length = img.info.get("duration") or 100
+            clock += length if length > 10 else 100         # browsers show such frames for 100 ms too
+            if clock <= len(frames) * TICK and n < img.n_frames - 1:
+                img.load()                                  # skipped, but later frames may build on it
+                continue
+            frame = ImageOps.fit(img.convert("RGBA"), size, Image.BILINEAR)
+            out = io.BytesIO()
+            if keep_alpha and frame.getchannel("A").getextrema()[0] < 250:
+                frame.save(out, "PNG")
+            else:
+                flat = Image.new("RGB", size, (16, 18, 30))
+                flat.paste(frame, (0, 0), frame)
+                flat.save(out, "JPEG", quality=86)
+            last = out.getvalue()
+            while len(frames) * TICK < clock and len(frames) < MAX_FRAMES:
+                frames.append(last)
+            if len(frames) >= MAX_FRAMES:
+                break
+        return _pack(frames) if len(set(frames)) > 1 else None
+    except PictureError:
+        raise
+    except Exception:
+        raise PictureError("I can't read that file. Send a PNG, JPG, WEBP or GIF picture.") from None
+
+
 def prepare_background(data: bytes) -> bytes:
-    """Any picture -> a 1024x576 JPEG, cropped around the middle."""
+    """Any picture -> a 1024x576 JPEG, cropped around the middle. A moving one stays moving."""
+    moving = _moving(data, (ANIM_W, ANIM_H), False)
+    if moving:
+        return moving
     img = ImageOps.fit(_open(data, (W, H)), (W, H), Image.LANCZOS)
     if img.mode == "RGBA":
         flat = Image.new("RGB", img.size, (16, 18, 30))
@@ -77,7 +150,10 @@ def prepare_background(data: bytes) -> bytes:
 
 
 def prepare_icon(data: bytes) -> bytes:
-    """Any picture -> a 512x512 square, cropped around the middle. See-through parts are kept."""
+    """Any picture -> a 512x512 square, cropped around the middle. See-through parts are kept, and so is movement."""
+    moving = _moving(data, (ANIM_ICON, ANIM_ICON), True)
+    if moving:
+        return moving
     img = ImageOps.fit(_open(data, (ICON, ICON)), (ICON, ICON), Image.LANCZOS)
     out = io.BytesIO()
     if img.mode == "RGBA" and img.getchannel("A").getextrema()[0] < 250:
@@ -317,7 +393,7 @@ def _letter_shadow(img, text, x, y, size, color):
 
 def _picture(img, card, look, colors):
     """The square in the middle: an uploaded icon, the Discord avatar, or the first letter of the name."""
-    x0, y0, side = 350, 106, 324
+    x0, y0, side = PICTURE
     size, line = side * S, rgb(colors["outline"])
     tile = img.crop(_box(x0, y0, x0 + side, y0 + side))
     pic = None
@@ -350,6 +426,112 @@ def colors_of(look: dict) -> tuple[dict, int]:
 
 
 def render(card: dict, look: dict) -> bytes:
+    """The still card, as a PNG."""
+    look = {**look, "background": first_frame(look.get("background")), "icon": first_frame(look.get("icon"))}
+    out = io.BytesIO()
+    _compose(card, look).save(out, "PNG")
+    return out.getvalue()
+
+
+def moves(look: dict) -> bool:
+    return is_animated(look.get("background")) or is_animated(look.get("icon"))
+
+
+def _flat_picture(color) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (64, 64), color).save(out, "PNG")
+    return out.getvalue()
+
+
+def render_animated(card: dict, look: dict, max_bytes: int = 7_500_000) -> bytes:
+    """The moving card, as a GIF under `max_bytes` (smaller and with fewer frames when it has to be).
+
+    The card is drawn only twice, over black and over white. That tells how much of the background shows through each
+    pixel, so every frame is just: black version + background x (white - black). Fast enough for a small host."""
+    colors, opacity = colors_of(look)
+    back, icon = look.get("background"), look.get("icon")
+    backs = _unpack(back) if is_animated(back) else [_builtin(back) if isinstance(back, str) else back]
+    icons = _unpack(icon) if is_animated(icon) else []
+    both = math.lcm(len(backs), len(icons) or 1)
+    count = both if both <= MAX_FRAMES else max(len(backs), len(icons))
+    fixed = {**look, "colors": colors, "opacity": opacity}
+    layers = [_compose(card, {**fixed, "background": _flat_picture(c), "icon": _flat_picture(c) if icons else icon}) for c in ((0, 0, 0), (255, 255, 255))]
+    fixed_colors = [colors[p] for p in PARTS] + [0xFFFFFF, 0x000000]
+    fixed_colors = [rgb(c) for c in fixed_colors] + [tuple(row["accent"]) for row in card.get("stats", [])]
+    for kind in card.get("badges") or []:
+        if kind in BADGES:
+            fixed_colors += [BADGES[kind][1], _mix(BADGES[kind][1], (0, 0, 0), 0.35)]
+    gif, allowed = b"", None
+    for size, step in (((800, 450), 1), ((640, 360), 1), ((640, 360), 2), ((480, 270), 2), ((400, 225), 3), ((320, 180), 4)):
+        work = size[0] * size[1] / step
+        if allowed is not None and work > allowed and size[0] > 320:
+            continue                            # the last try says this one would be too big as well
+        gif = _animate(layers, backs, icons, look, colors, fixed_colors, size, range(0, count, step), TICK * step)
+        if len(gif) <= max_bytes:
+            break
+        allowed = work * max_bytes / len(gif) * 1.1
+    return gif
+
+
+def _animate(layers, backs, icons, look, colors, fixed_colors, size, ticks, duration) -> bytes:
+    k = size[0] / W
+    dark, light = (x.resize(size, Image.LANCZOS) for x in layers)
+    through = ImageChops.subtract(light, dark)
+    frost = Image.new("L", size, 0)             # where the background is blurred
+    d = ImageDraw.Draw(frost)
+    for box in PANELS + ([NAME_BOX] if look.get("box") else []):
+        d.rounded_rectangle([v * k for v in box], 18 * k, fill=255)
+    x0, y0, side = PICTURE
+    spot, wide = (round(x0 * k), round(y0 * k)), round(side * k)
+    hole = Image.new("L", (wide * 2, wide * 2), 0)
+    ImageDraw.Draw(hole).rounded_rectangle([0, 0, wide * 2 - 1, wide * 2 - 1], 52 * k, fill=255)
+    hole = hole.resize((wide, wide), Image.LANCZOS)
+    behind = _mix(rgb(colors["outline"]), rgb(colors["panels"]), 0.6)
+    bases: dict[int, Image.Image] = {}
+
+    def base(n: int) -> Image.Image:            # the background with its frosted parts
+        if n not in bases:
+            img = Image.open(io.BytesIO(backs[n])).convert("RGB").resize(size, Image.BILINEAR)
+            soft = img.resize((size[0] // 4, size[1] // 4), Image.BILINEAR).filter(ImageFilter.GaussianBlur(3 * k)).resize(size, Image.BILINEAR)
+            img.paste(soft, (0, 0), frost)
+            if len(backs) > 1:
+                return img
+            bases[n] = img
+        return bases[n].copy()
+
+    def frame(n: int) -> Image.Image:
+        img = base(n % len(backs))
+        if icons:
+            pic = Image.open(io.BytesIO(icons[n % len(icons)]))
+            tile = Image.new("RGB", (wide, wide), behind)
+            pic = pic.convert("RGBA" if "A" in pic.getbands() else "RGB").resize((wide, wide), Image.BILINEAR)
+            tile.paste(pic, (0, 0), pic if pic.mode == "RGBA" else None)
+            img.paste(tile, spot, hole)
+        return ImageChops.add(dark, ImageChops.multiply(img, through))
+
+    ticks = list(ticks)
+    sample = ticks[::max(1, len(ticks) // 6)][:6]       # one palette for the whole loop, so still parts don't flicker
+    sheet = Image.new("RGB", (size[0] // 2, size[1] // 2 * len(sample)))
+    for n, tick in enumerate(sample):
+        sheet.paste(frame(tick).resize((size[0] // 2, size[1] // 2), Image.BILINEAR), (0, n * (size[1] // 2)))
+    fixed_colors = list(dict.fromkeys(fixed_colors))[:40]       # small things like the coloured bars keep their exact colours
+    free = 255 - len(fixed_colors)
+    found = sheet.quantize(free, method=Image.Quantize.MEDIANCUT).getpalette()[:free * 3]
+    palette = Image.new("P", (1, 1))
+    palette.putpalette(found + [0] * (free * 3 - len(found)) + [v for c in fixed_colors for v in c])
+    frames = [frame(t).quantize(palette=palette, dither=DITHER) for t in ticks]
+    out = io.BytesIO()
+    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:], duration=duration, loop=0, optimize=False)
+    return out.getvalue()
+
+
+DITHER = Image.Dither.FLOYDSTEINBERG
+PICTURE = (350, 106, 324)               # the square in the middle: left, top, side
+NAME_BOX = (350, 446, 674, 530)
+PANELS = [(28, 64, 326, 512), (698, 64, 996, 512), (350, 22, 674, 92)]
+
+
+def _compose(card: dict, look: dict) -> Image.Image:
     colors, opacity = colors_of(look)
     back = look.get("background")
     try:
@@ -362,7 +544,7 @@ def render(card: dict, look: dict) -> bytes:
 
     for side, x0 in ((0, 28), (1, 698)):
         rows = card.get("stats", [])[side * 4:side * 4 + 4]
-        _panel(img, soft, (x0, 64, x0 + 298, 512), colors, opacity, label="Stats")
+        _panel(img, soft, PANELS[side], colors, opacity, label="Stats")
         d = _pen(img)
         for k, row in enumerate(rows):
             x, y = x0 + 20, 118 + k * 106
@@ -376,7 +558,7 @@ def render(card: dict, look: dict) -> bytes:
             if k < len(rows) - 1:
                 d.line(_box(x, y + 63, x + 260, y + 63), fill=rgb(colors["outline"]) + (60,), width=S)
 
-    _panel(img, soft, (350, 22, 674, 92), colors, opacity)
+    _panel(img, soft, PANELS[2], colors, opacity)
     d = _pen(img)
     badges = (list(card.get("badges") or []) + [None] * 5)[:5]
     for k, kind in enumerate(badges):
@@ -386,7 +568,7 @@ def render(card: dict, look: dict) -> bytes:
     name, ns = _fit(card["name"], "bold", 33, 300, 18)
     title, ts = _fit(readable(card.get("title")), "bold", 18, 300, 12)
     if look.get("box"):
-        _panel(img, soft, (350, 446, 674, 530), colors, opacity)
+        _panel(img, soft, NAME_BOX, colors, opacity)
     else:
         _letter_shadow(img, name, 512, 474, ns, rgb(colors["panels"]))
         if title:
@@ -395,6 +577,4 @@ def render(card: dict, look: dict) -> bytes:
     _text(d, 512, 474, name, ns, rgb(colors["name"]), align="mid")
     if title:
         _text(d, 512, 509, title, ts, rgb(colors["title"]), align="mid")
-    out = io.BytesIO()
-    img.resize((W, H), Image.LANCZOS).save(out, "PNG")
-    return out.getvalue()
+    return img.resize((W, H), Image.LANCZOS)

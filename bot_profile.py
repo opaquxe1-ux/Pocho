@@ -2,6 +2,9 @@
 # This file is run by bot.py (see _include) inside bot.py's own namespace, so it shares every name with it.
 # The drawing is in profilecard.py, the settings and uploaded pictures in profilestore.py.
 
+import hashlib
+import json
+
 import customroles as crl
 import profilecard
 import profilestore
@@ -10,11 +13,12 @@ profile_store = profilestore.ProfileStore(PROFILES_PATH, os.environ.get("PROFILE
 profile_lock = asyncio.Semaphore(1)     # one picture at a time, so a small host doesn't run out of memory
 PROFILE_ACCENTS = {"pocho": (168, 120, 255), "chess": (255, 206, 84), "4row": (255, 102, 112), "ttt": (96, 220, 140),
                    "bs": (94, 178, 255), "ms": (255, 160, 80), "mafia": (235, 80, 120), "puzzle": (120, 230, 230)}
-PROFILE_UPLOAD_BYTES = 8 * 1024 * 1024
+PROFILE_UPLOAD_BYTES = 10 * 1024 * 1024
 PROFILE_UPLOAD_SECONDS = 15
 profile_uploaded: dict[int, float] = {}
 PROFILE_PART_NAMES = {"outline": "Outlines", "name": "Name", "title": "Title", "text": "Game names and details", "numbers": "Win counts", "panels": "Panels"}
 PROFILE_PART_ALIASES = {"outlines": "outline", "border": "outline", "borders": "outline", "number": "numbers", "wins": "numbers", "panel": "panels", "stats": "text"}
+PROFILE_DRAWING = 1         # raise this when the drawing changes, so old finished cards aren't reused
 PROFILE_WORDS = {"edit", "background", "bg", "icon", "color", "colour", "colors", "colours", "opacity", "box", "reset", "help", "clear", "block", "unblock"}
 
 
@@ -91,10 +95,22 @@ def backup_profile_pictures() -> list[str]:
     return done
 
 
-def _profile_draw(card: dict, look: dict, avatar: Optional[bytes]) -> bytes:
+def _profile_draw(uid: int, card: dict, look: dict, avatar: Optional[bytes], still: bool) -> bytes:
+    """The finished picture: a GIF when the background or icon moves (unless `still`), else a PNG. Runs in a thread."""
+    key = hashlib.sha256(json.dumps([PROFILE_DRAWING, card, look], sort_keys=True, default=str).encode() + (avatar or b"")).hexdigest()[:16]
     look["background"] = ((profile_picture(look.get("bg_file")) if look.get("background") == "upload" else look.get("background")) or "midnight")
     look["icon"] = (profile_picture(look.get("icon_file")) if look.get("own_icon") else None) or avatar
-    return profilecard.render(card, look)
+    if still or not profilecard.moves(look):
+        return profilecard.render(card, look)
+    gif = profile_store.cached(uid, key)
+    if gif is None:
+        gif = profilecard.render_animated(card, look)
+        profile_store.cache(uid, key, gif)
+    return gif
+
+
+def profile_file(data: bytes) -> discord.File:
+    return _file(data, "profile.gif" if data[:4] == b"GIF8" else "profile.png")
 
 
 async def profile_user(guild, uid: int, user=None):
@@ -115,7 +131,7 @@ async def profile_user(guild, uid: int, user=None):
             return None
 
 
-async def profile_png(guild_id: int, uid: int, name: str, user=None) -> bytes:
+async def profile_png(guild_id: int, uid: int, name: str, user=None, still: bool = False) -> bytes:
     look, avatar = profile_store.look(uid), None
     if not look.get("own_icon") and user is not None:
         try:
@@ -125,13 +141,19 @@ async def profile_png(guild_id: int, uid: int, name: str, user=None) -> bytes:
     username = getattr(user, "name", "")
     card = profile_card_data(guild_id, uid, name, username if isinstance(username, str) else "")
     async with profile_lock:
-        return await asyncio.to_thread(_profile_draw, card, look, avatar if isinstance(avatar, bytes) else None)
+        return await asyncio.to_thread(_profile_draw, uid, card, look, avatar if isinstance(avatar, bytes) else None, still)
 
 
 async def profile_send(send, guild_id: int, uid: int, name: str, user=None, **kwargs) -> None:
     """Draw the card and send it with `send(file=...)`: just the picture, no embed."""
+    look, channel = profile_store.look(uid), getattr(send, "__self__", None)
+    if (look.get("background") == "upload" or look.get("own_icon")) and hasattr(channel, "typing"):
+        try:
+            await channel.typing()      # a moving card can take a few seconds the first time
+        except Exception:
+            pass
     png = await profile_png(guild_id, uid, name, user)
-    await send(file=_file(png, "profile.png"), **kwargs)
+    await send(file=profile_file(png), **kwargs)
 
 
 async def profile_name(guild, uid: int, fallback: str = "") -> str:
@@ -157,8 +179,8 @@ def profile_embed(text: str, kind: str = "info") -> discord.Embed:
 def profile_help_text() -> str:
     P = PREFIX
     return (f"`{P}profile edit`: a menu for everything below\n"
-            f"`{P}profile background` with a picture attached: your own background (`{P}profile background meadow` for a built-in one: {', '.join(f'`{k}`' for k in profilecard.BACKGROUNDS)})\n"
-            f"`{P}profile icon` with a picture attached: your own icon in the middle (`{P}profile icon avatar` goes back to your Discord picture)\n"
+            f"`{P}profile background` with a picture or GIF attached: your own background (`{P}profile background meadow` for a built-in one: {', '.join(f'`{k}`' for k in profilecard.BACKGROUNDS)})\n"
+            f"`{P}profile icon` with a picture or GIF attached: your own icon in the middle (`{P}profile icon avatar` goes back to your Discord picture)\n"
             f"`{P}profile color outline #ff8800`: parts are {', '.join(f'`{k}`' for k in profilecard.PARTS)}. Names like `red` work, and `default` undoes it\n"
             f"`{P}profile opacity 40`: how solid the panels are, 0 to 100\n"
             f"`{P}profile box on` or `off`: your name and title in a box or not\n"
@@ -230,8 +252,8 @@ class ProfileEditView(GuardedView):
     async def redraw(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
         self.build()
-        png = await profile_png(self.guild_id, self.uid, self.name, self.user)
-        await interaction.edit_original_response(attachments=[_file(png, "profile.png")], view=self)
+        png = await profile_png(self.guild_id, self.uid, self.name, self.user, still=True)     # quick, so the menu stays snappy
+        await interaction.edit_original_response(attachments=[profile_file(png)], view=self)
 
     async def pick_background(self, interaction: discord.Interaction, key: str) -> None:
         if key == "upload" and not profile_store.look(self.uid).get("bg_file"):
@@ -290,7 +312,7 @@ async def profile_upload(uid: int, kind: str, attachment) -> Optional[str]:
     if uid in profile_store.blocked:
         return "You can't upload profile pictures any more. Built-in backgrounds and colours still work."
     if attachment.size > PROFILE_UPLOAD_BYTES:
-        return "That file is too big. The limit is 8 MB."
+        return "That file is too big. The limit is 10 MB."
     wait = PROFILE_UPLOAD_SECONDS - (time.monotonic() - profile_uploaded.get(uid, -1000.0))
     if wait > 0:
         return f"Slow down a little. Try again in {int(wait) + 1} seconds."
@@ -408,7 +430,7 @@ async def profile_prefix(message, uid: int, rest: str) -> None:
     if word == "edit":
         view = ProfileEditView(uid, gid, name, user)
         view.message = await message.channel.send(
-            f"Change your profile below. To use your own pictures, send `{PREFIX}profile background` or `{PREFIX}profile icon` with a picture attached.",
-            file=_file(await profile_png(gid, uid, name, user), "profile.png"), view=view, allowed_mentions=NO_PINGS)
+            f"Change your profile below. To use your own pictures, send `{PREFIX}profile background` or `{PREFIX}profile icon` with a picture or GIF attached. This menu shows a still picture; `{PREFIX}profile` shows GIFs moving.",
+            file=profile_file(await profile_png(gid, uid, name, user, still=True)), view=view, allowed_mentions=NO_PINGS)
         return
     await profile_send(message.channel.send, gid, target, name, user, allowed_mentions=NO_PINGS)
