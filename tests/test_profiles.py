@@ -87,4 +87,10 @@ async def main():
     s = await go("p inv profiles"); check(s.call_args.kwargs["view"].tab == "profiles" and s.call_args.kwargs.get("file"), "straight to it"); check("P inv profiles" in bot.commands_page(A, "profile"), "help")
     i = inter(); i.guild = None; i.followup.send = AsyncMock(); await bot.cosmetics_inventory_cmd.callback(i, "profiles"); check(i.followup.send.call_args.kwargs["ephemeral"] and "profiles" in i.followup.send.call_args.kwargs["embed"].title, "slash")
     for t, ok in (("inv", 1), ("inv profiles", 1), ("inventory check please", 0)): check(bool(bot.match_noprefix(msg(t, O))) == bool(ok), "no prefix: " + t)
+    # stats show every game
+    real = bot.mafia_stats.get; bot.mafia_stats.get = lambda u: {"games": 8, "wins": 6, "town": (7, 6), "mafia": (1, 0), "jester": (0, 0)}
+    rs = bot.ratings.stats; bot.ratings.stats = lambda u: {**rs(u), "games": 2, "wins": 2, "losses": 0}; hs = bot.history.stats; bot.history.stats = lambda g, u: {**hs(g, u), "games": 2, "wins": 0, "last": None}
+    bot.puzzle_stats.data["players"][str(A)] = {"solved": 3, "tried": 3, "streak": 0, "best": 0, "last": ""}; t = bot.stats_text(5, A); check("**Mafia**\n6 won, 2 lost\nWon 6 of 7 as town, 0 of 1 as mafia" in t and "jester" not in t and "3 solved" in t, "stats have Mafia and puzzles")
+    row = bot.profile_card_data(5, A, "T")["stats"][0]; check(row["value"] == "2 wins" and row["detail"] == "4 games, 50% won", "ranked wins count on the profile")
+    bot.mafia_stats.get, bot.ratings.stats, bot.history.stats = real, rs, hs; del bot.puzzle_stats.data["players"][str(A)]; t = bot.stats_text(5, A); check("Mafia" not in t and "Puzzles" not in t, "nothing played, nothing shown")
 asyncio.run(main()); print("fails=", len(fails)); sys.exit(bool(fails))

@@ -166,6 +166,7 @@ def _duel_row(game: str, accent: str, e: dict) -> dict:
 def profile_card_data(guild_id: int, uid: int, name: str, fallback: str = "") -> dict:
     """Everything the card shows, as plain data. Cheap to gather; only the drawing is slow."""
     st, rk = history.stats(guild_id, uid), ratings.stats(uid)
+    pocho_games, pocho_wins = st["games"] + rk["games"], st["wins"] + rk["wins"]        # casual here, and ranked everywhere
     chess_, four, ttt, bs = chess_stats.get(uid), fr_stats.get(uid), ttt_kit.stats.get(uid), bs_kit.stats.get(uid)
     mines, best = mine_stats.get(uid), None
     mines_games = sum(e["games"] for e in mines.values())
@@ -177,8 +178,8 @@ def profile_card_data(guild_id: int, uid: int, name: str, fallback: str = "") ->
     solved, streak = puz.get("solved", 0), puzzle_stats.streak(uid)
     sides = [f"{maf[k][1]} as {k}" for k in ("town", "mafia", "jester") if maf[k][1]]
     stats = [
-        {"game": "Pocho", "accent": PROFILE_ACCENTS["pocho"], "value": _plural(st["wins"], "win"),
-         "detail": f"{_plural(st['games'], 'game')}, {st['rate']}% won" if st["games"] else "No games yet"},
+        {"game": "Pocho", "accent": PROFILE_ACCENTS["pocho"], "value": _plural(pocho_wins, "win"),
+         "detail": f"{_plural(pocho_games, 'game')}, {round(100 * pocho_wins / pocho_games)}% won" if pocho_games else "No games yet"},
         _duel_row("Chess", "chess", chess_), _duel_row("4 in a Row", "4row", four), _duel_row("Tic-Tac-Toe", "ttt", ttt),
         _duel_row("Battleship", "bs", bs),
         {"game": "Minesweeper", "accent": PROFILE_ACCENTS["ms"], "value": _plural(mines_wins, "win"),
@@ -188,7 +189,7 @@ def profile_card_data(guild_id: int, uid: int, name: str, fallback: str = "") ->
         {"game": "Puzzles", "accent": PROFILE_ACCENTS["puzzle"], "value": f"{solved} solved",
          "detail": f"{streak}-day streak" if streak else "No streak" if solved else "None solved yet"},
     ]
-    wins = st["wins"] + chess_["wins"] + four["wins"] + ttt["wins"] + bs["wins"] + mines_wins + maf["wins"]
+    wins = pocho_wins + chess_["wins"] + four["wins"] + ttt["wins"] + bs["wins"] + mines_wins + maf["wins"]
     title = ratings.rank_name(uid) if rk["games"] else next(t for n, t in ((200, "Legend"), (75, "Veteran"), (15, "Regular"), (0, "Newcomer")) if wins >= n)
     badges = [kind for kind, earned in (
         ("legend", wins >= 200), ("winner", wins >= 25), ("grandmaster", chess_["wins"] >= 25), ("godfather", maf["wins"] >= 10),
