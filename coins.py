@@ -103,6 +103,13 @@ class Coins:
         self._save()
         return True
 
+    def spend(self, uid: int, amount: int) -> bool:
+        """Take the whole amount, or nothing at all (False) if they can't afford it."""
+        if amount < 0 or self.balance(uid) < amount:
+            return False
+        self.change(uid, -amount)
+        return True
+
     def set_owned(self, uid: int, item: str, on: bool) -> bool:
         """Give an item for free, or take it away. False if nothing changed."""
         if (item in self.owned(uid)) == on:

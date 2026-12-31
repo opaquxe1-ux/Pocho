@@ -2800,7 +2800,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
                 f"`{P}shop ghost` (or `{P}buy ghost`): go straight to one thing\n"
                 f"`{P}profile background ocean`, `{P}profile icon ghost`, `{P}profile title night owl`: use something you own. `{P}profile edit` has menus for them too\n"
                 + (f"`{P}shop give @user ghost`, `{P}shop take @user ghost`: hand something out for free, or take it away (bot owner only)\n" if uid == OWNER_ID else "")
-                + f"`/shop`: the slash version\n\n`{P}coins help` tells you how to earn P coins. Uploading your own pictures is still free.")
+                + f"`/shop`: the slash version\n\n`{P}coins help` tells you how to earn P coins. `{P}profile prices` shows what custom profiles cost.")
     if key == "coins":
         return (f"**P coins**\n`{P}coins` (or `{P}coins @user`): how many you have, and what you earned today\n"
                 f"`{P}pay @user 100`: send someone P coins, up to {cn.DAILY_PAY:,} a day. It asks first from {cn.PAY_ASK}\n"
@@ -2825,8 +2825,15 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}profile color outline #ff8800`: change one colour. Parts: {parts}. Names like `red` work, and `default` undoes it\n"
             f"`{P}profile opacity 40`: how solid the panels are, from 0 to 100\n"
             f"`{P}profile box on`, `{P}profile box off`: your name and title in a box or not\n"
-            f"`{P}profile reset`: put everything back to normal\n"
+            f"`{P}profile reset`: put the profile you're using back to normal\n"
+            "\n**🗂️ Several profiles**\n"
+            f"`{P}profile new My name`: make a custom profile, up to {profilestore.MAX_CUSTOM}. They're all kept\n"
+            f"`{P}profile list`: see them and switch with a menu. `{P}profile use My name` switches too, and `{P}profile use normal` goes back\n"
+            f"`{P}profile rename New name`: rename the one you're using. `{P}profile delete My name`: remove one\n"
+            f"`{P}profile prices`: what custom profiles cost" + ("" if profile_charging() else " (free right now)") + "\n"
         )
+        if uid == OWNER_ID:
+            text += f"`{P}profile prices on`, `{P}profile prices off`: charge P coins for custom profiles or not (bot owner only)\n"
         if uid == OWNER_ID or roles.has("profiles", uid):
             text += (
                 "\n**🧹 For profile moderators**\n"
@@ -2974,6 +2981,7 @@ OWNER_HELP = (
     f"`{PREFIX}noprefix on|off`: use every command without the prefix (just you)\n"
     f"`{PREFIX}tagrole add @role key [support] Label`: give a role a tag (add `support` to show it only in the support server). `{PREFIX}tagrole remove key`, `{PREFIX}tagrole list`. Emoji slot: `pocho_tag_<key>`\n"
     f"`{PREFIX}mafia test [players] [role] [reveal]`: a practice Mafia game alone against fake players, like `{PREFIX}mafia test 10 jester`. Doesn't count in stats\n"
+    f"`{PREFIX}profile prices on`, `{PREFIX}profile prices off`: charge P coins for custom profiles or not\n"
     f"`{PREFIX}coins add @user 500`, `{PREFIX}coins take @user 500`: give someone P coins out of nowhere, or take them away\n"
     f"`{PREFIX}shop give @user ghost`, `{PREFIX}shop take @user ghost`: hand out something from the shop for free, or take it away\n"
     f"`{PREFIX}coins @user`: how many P coins they have, and what they earned today. `{PREFIX}coins top` lists the richest\n"

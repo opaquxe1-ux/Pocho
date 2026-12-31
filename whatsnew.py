@@ -12,6 +12,17 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "4.7",
+        "title": "Several profiles",
+        "sections": [
+            ("🗂️ Profiles", [
+                "Make up to 5 custom profiles with `P profile new`, each with its own pictures, icon, title and colours.",
+                "`P profile list` shows them all and lets you switch. Nothing is lost when you do.",
+                "If you already had your own pictures, that look is now your first custom profile.",
+            ]),
+        ],
+    },
+    {
         "version": "4.6",
         "title": "The P shop is open",
         "sections": [
