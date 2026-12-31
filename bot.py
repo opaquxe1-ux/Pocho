@@ -2673,6 +2673,7 @@ COMMAND_PAGES = [
     ("ttt", "Tic-Tac-Toe", ("ttt", "tictactoe", "tic", "tictac")),
     ("bs", "Battleship", ("bs", "battleship", "ships")),
     ("mafia", "Mafia", ("mafia", "maf", "werewolf")),
+    ("profile", "Profile", ("profile", "profiles")),
     ("other", "Settings & more", ("other", "settings", "more", "setting", "misc")),
 ]
 
@@ -2713,7 +2714,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}rules`: show the rules\n"
             "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
             "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`.\n"
-            f"Other games and settings: `{P}commands ms`, `chess`, `4row`, `ttt`, `bs`, `more` (or use the menu below)"
+            f"Other games and settings: `{P}commands ms`, `chess`, `4row`, `ttt`, `bs`, `mafia`, `profile`, `more` (or use the menu below)"
         )
     if key == "ms":
         return (
@@ -2785,6 +2786,31 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}disable bs`, `{P}enable bs`: server admins turn it off or on\n"
             "`/battleship`: the slash version"
         )
+    if key == "profile":
+        parts = ", ".join(f"`{p}`" for p in profilecard.PARTS)
+        text = (
+            "**Profile**\n"
+            f"`{P}profile` (or `{P}profile @user`): a picture with your results, badges and rank\n"
+            f"`{P}profile edit`: a menu to change everything, with a live picture\n"
+            "\n**🖼️ Pictures**\n"
+            f"`{P}profile background` with a picture attached: your own background\n"
+            f"`{P}profile background midnight`, `{P}profile background meadow`, `{P}profile background neon`: the built-in ones\n"
+            f"`{P}profile background mine`: back to the one you uploaded\n"
+            f"`{P}profile icon` with a picture attached: your own icon in the middle\n"
+            f"`{P}profile icon avatar`: back to your Discord picture\n"
+            "\n**🎨 Colours and style**\n"
+            f"`{P}profile color outline #ff8800`: change one colour. Parts: {parts}. Names like `red` work, and `default` undoes it\n"
+            f"`{P}profile opacity 40`: how solid the panels are, from 0 to 100\n"
+            f"`{P}profile box on`, `{P}profile box off`: your name and title in a box or not\n"
+            f"`{P}profile reset`: put everything back to normal\n"
+        )
+        if uid == OWNER_ID or roles.has("profiles", uid):
+            text += (
+                "\n**🧹 For profile moderators**\n"
+                f"`{P}profile clear @user`: remove their uploaded pictures\n"
+                f"`{P}profile block @user`, `{P}profile unblock @user`: stop or allow their uploads\n"
+            )
+        return text + "\n**🏅 Badges**\n" + "\n".join(f"• {about}" for about, _c, _d in profilecard.BADGES.values()) + "\n`/profile`: the slash version"
     if key == "mafia":
         return (
             "**Mafia**\n"
@@ -2803,12 +2829,9 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         )
     text = (
         "**Settings & more**\n"
-        "\n**🏆 Fun & profile**\n"
+        "\n**🏆 Fun**\n"
         f"`{P}winemoji 🦊`: the emoji your boards fill with after a win (`{P}winemoji ms|chess|4row 🦊` for one game, `random` resets)\n"
         f"`{P}winemoji list`, `{P}winemoji <name>`: community victory emojis. `{P}winemoji submit <custom emoji> name`: suggest one (the owner approves it)\n"
-        f"`{P}profile` (or `{P}profile @user`): a picture with your results, badges and rank\n"
-        f"`{P}profile edit`: change its background, colours and more. `{P}profile help` lists every option\n"
-        f"`{P}profile background`, `{P}profile icon`: use your own picture (attach it to the message)\n"
         f"`{P}nuke <country>`: send a joke cartoon blast GIF at a country\n"
         "\n**🎨 Cosmetics**\n"
         f"`{P}inv`: your cosmetics. `{P}equip chess galaxy` / `{P}unequip chess`: wear or remove one. `{P}owned`: what you own. Owners and co-owners also have `{P}share`, `{P}unshare`, `{P}purge`, `{P}access`\n"
@@ -2835,7 +2858,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         "\n**ℹ️ Info**\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}market`: the cosmetics market (coming soon)\n"
-        f"`{P}commands [pocho|ms|chess|4row|ttt|bs|mafia|more]`: this help\n"
+        f"`{P}commands [pocho|ms|chess|4row|ttt|bs|mafia|profile|more]`: this help\n"
         "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/mafia`, `/top` (daily or weekly boards), `/profile`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):

@@ -34,6 +34,9 @@ async def main():
     check("`P ms`" not in seen["chess"] and "`P chess @user`" not in seen["ms"], "pages are separate")
     # games' pages don't leak other games
     check("**4 in a Row**" not in seen["pocho"] and "Minesweeper" not in seen[""].split("Other games")[0], "pocho page clean")
+    # the profile page, with the moderators' part only for moderators
+    check("**🎨 Colours" in bot.commands_page(1, "profile") and "clear @user" not in bot.commands_page(1, "profile"), "profile page")
+    check("clear @user" in bot.commands_page(OWNER, "profile") and "profile edit" not in bot.commands_page(1, "other"), "moderators' part, and not on the other page")
     # unknown page
     m = msg("p commands banana"); await bot.handle_prefix(m); check("have that page" in m.channel.send.call_args.kwargs["embed"].description, "unknown page")
     # menu: requester edits, other users get a private copy
@@ -43,10 +46,10 @@ async def main():
         i.response.edit_message = AsyncMock(); i.response.send_message = AsyncMock(); return i
     i = inter(1, "chess"); await v.pick(i)
     ee = i.response.edit_message.call_args.kwargs["embed"]; check(ee.title == "Chess" and not i.response.send_message.await_count, "requester edits")
-    check([o.default for o in v.children[0].options] == [False, False, True, False, False, False, False, False], "menu marks current page")
+    check([o.default for o in v.children[0].options] == [False, False, True, False, False, False, False, False, False], "menu marks current page")
     i = inter(2, "ms"); await v.pick(i)
     check(i.response.send_message.call_args.kwargs.get("ephemeral") is True and not i.response.edit_message.await_count, "others get private copy")
-    check(len(v.children[0].options) == 8, "eight pages")
+    check(len(v.children[0].options) == 9, "nine pages")
     # timeout removes the menu
     v.message = MagicMock(); v.message.edit = AsyncMock(); await v.on_timeout(); check(v.message.edit.await_count == 1, "timeout cleanup")
     # owner no-prefix mode: page words work, chat doesn't
