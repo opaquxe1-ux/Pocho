@@ -1,0 +1,217 @@
+# `P shop`: backgrounds, icons and titles for the profile, bought with P coins.
+# This file is run by bot.py (see _include) inside bot.py's own namespace, so it shares every name with it.
+# What's for sale, the prices and the drawings are in shopart.py. What people own is kept with their coins.
+import shopart as sa
+
+SHOP_KIND_WORDS = {"background": "background", "backgrounds": "background", "bg": "background", "bgs": "background",
+                   "icon": "icon", "icons": "icon", "title": "title", "titles": "title"}
+SHOP_LOOK_KEYS = {"background": "background", "icon": "shop_icon", "title": "title"}
+
+
+def shop_name(kind: str, key: str) -> str:
+    return sa.ITEMS[kind][key][0]
+
+
+def shop_owns(uid: int, kind: str, key: str) -> bool:
+    return key in sa.ITEMS[kind] and f"{kind}:{key}" in coins.owned(uid)
+
+
+def shop_owned(uid: int, kind: str) -> list[str]:
+    return [key for key in sa.ITEMS[kind] if shop_owns(uid, kind, key)]
+
+
+def shop_using(uid: int, kind: str, key: str) -> bool:
+    return profile_store.look(uid).get(SHOP_LOOK_KEYS[kind]) == key
+
+
+def shop_use(uid: int, kind: str, key: str) -> None:
+    """Put something they own on their profile."""
+    profile_store.set(uid, **{SHOP_LOOK_KEYS[kind]: key}, **({"own_icon": None} if kind == "icon" else {}))
+
+
+def shop_find(uid: int, kind: str, text: str) -> tuple[Optional[str], Optional[str]]:
+    """(key, None) for something from the shop they own, (None, why not) if they don't, or (None, None) if it isn't from the shop."""
+    found = sa.find(text)
+    if found is None or found[0] != kind:
+        return None, None
+    key = found[1]
+    if shop_owns(uid, kind, key):
+        return key, None
+    return None, f"You don't own **{shop_name(kind, key)}** yet. Get it with `{PREFIX}shop {shop_name(kind, key).lower()}`."
+
+
+def shop_embed(text: str, color=None, title: str = "🛍️ P shop") -> discord.Embed:
+    return discord.Embed(title=title, description=text, color=color or discord.Color.gold())
+
+
+class ShopView(GuardedView):
+    """The shop. Picking something shows it on your own card first; nothing is bought until you press Buy."""
+
+    def __init__(self, uid: int, guild_id: int, name: str, user=None, kind: str = "background", key: Optional[str] = None):
+        super().__init__(timeout=300)
+        self.uid, self.guild_id, self.name, self.user = uid, guild_id, name, user
+        self.kind, self.key, self.note, self.message = kind, key, "", None
+        self.build()
+
+    def build(self) -> None:
+        self.clear_items()
+        self._select("What are you looking for?", [discord.SelectOption(label=label, value=k, default=k == self.kind) for k, label in sa.KINDS.items()], self.pick_kind)
+        self._select("Look at one...", [discord.SelectOption(
+            label=name, value=key, description="You own this" if shop_owns(self.uid, self.kind, key) else f"{price:,} P coins", default=key == self.key)
+            for key, (name, price) in sa.ITEMS[self.kind].items()], self.pick_item)
+        if self.key is None:
+            return
+        price = sa.ITEMS[self.kind][self.key][1]
+        if not shop_owns(self.uid, self.kind, self.key):
+            short = price - coins.balance(self.uid)
+            self._button(f"Buy for {price:,}" if short <= 0 else f"You need {short:,} more", self.buy, discord.ButtonStyle.success, short > 0)
+        else:
+            using = shop_using(self.uid, self.kind, self.key)
+            self._button("On your profile" if using else "Put it on my profile", self.use, discord.ButtonStyle.primary, using)
+        self._button("Back", self.back)
+
+    def _select(self, placeholder, options, callback) -> None:
+        s = discord.ui.Select(placeholder=placeholder, options=options)
+
+        async def picked(interaction: discord.Interaction):
+            await callback(interaction, s.values[0])
+        s.callback = picked
+        self.add_item(s)
+
+    def _button(self, label, callback, style=discord.ButtonStyle.secondary, disabled: bool = False) -> None:
+        b = discord.ui.Button(label=label, style=style, disabled=disabled, row=2)
+        b.callback = callback
+        self.add_item(b)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != self.uid:
+            await interaction.response.send_message(embed=shop_embed(f"This is someone else's shop window. Open your own with `{PREFIX}shop`.", discord.Color.red()), ephemeral=True)
+            return False
+        return True
+
+    async def page(self) -> tuple[discord.Embed, list[discord.File]]:
+        """The embed and picture for what's open now."""
+        have = f"You have {coin_text(coins.balance(self.uid))}."
+        if self.key is None:
+            mine = [shop_name(self.kind, k) for k in shop_owned(self.uid, self.kind)]
+            text = f"{have}\n\n**{sa.KINDS[self.kind]}**\n"
+            if self.kind == "title":
+                text += "The line under your name on your profile.\n\n" + "\n".join(
+                    f"**{name}**: " + ("you own this" if shop_owns(self.uid, "title", key) else coin_text(price)) for key, (name, price) in sa.ITEMS["title"].items())
+            else:
+                text += "Pick one below to see it on your own profile before you buy." + (f"\nYou own: {', '.join(mine)}" if mine else "")
+            e = shop_embed(text)
+            if self.kind == "title":
+                return e, []
+            data = await asyncio.to_thread(sa.sheet, self.kind)
+        else:
+            name, price = sa.ITEMS[self.kind][self.key]
+            owned = shop_owns(self.uid, self.kind, self.key)
+            e = shop_embed((self.note + "\n\n" if self.note else "") + f"**{name}**\n" + ("You own this." if owned else f"Costs {coin_text(price)}.")
+                           + f" {have}\n\n" + ("" if owned and shop_using(self.uid, self.kind, self.key) else "This is how your profile would look:"))
+            data = await profile_png(self.guild_id, self.uid, self.name, self.user, still=True,
+                                     extra={SHOP_LOOK_KEYS[self.kind]: self.key, **({"own_icon": None} if self.kind == "icon" else {})})
+        e.set_image(url="attachment://shop.png")
+        return e, [_file(data, "shop.png")]
+
+    async def show(self, interaction: discord.Interaction) -> None:
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        self.build()
+        e, files = await self.page()
+        await interaction.edit_original_response(embed=e, attachments=files, view=self)
+
+    async def pick_kind(self, interaction: discord.Interaction, kind: str) -> None:
+        self.kind, self.key, self.note = kind, None, ""
+        await self.show(interaction)
+
+    async def pick_item(self, interaction: discord.Interaction, key: str) -> None:
+        self.key, self.note = key, ""
+        await self.show(interaction)
+
+    async def back(self, interaction: discord.Interaction) -> None:
+        self.key, self.note = None, ""
+        await self.show(interaction)
+
+    async def buy(self, interaction: discord.Interaction) -> None:
+        if self.key is None:            # they pressed Back a moment earlier
+            return await self.show(interaction)
+        price = sa.ITEMS[self.kind][self.key][1]
+        if coins.buy(self.uid, f"{self.kind}:{self.key}", price):       # refuses if it's already theirs, so a double tap is safe
+            self.note = "✅ It's yours!"
+        elif not shop_owns(self.uid, self.kind, self.key):
+            self.note = "❌ You don't have enough P coins for this any more."
+        await self.show(interaction)
+
+    async def use(self, interaction: discord.Interaction) -> None:
+        if self.key is not None and shop_owns(self.uid, self.kind, self.key):
+            shop_use(self.uid, self.kind, self.key)
+            self.note = f"✅ It's on your profile now. See it with `{PREFIX}profile`."
+        await self.show(interaction)
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+
+def shop_words_ok(command: str, rest: str) -> bool:
+    """Is this really a shop command? For no-prefix mode, where "buy me a coffee" is just chat."""
+    w = rest.lower().split()
+    if not w:
+        return True
+    return sa.find(rest) is not None or command == "shop" and (
+        len(w) == 1 and w[0] in SHOP_KIND_WORDS or len(w) > 2 and w[0] in ("give", "take") and USER_TOKEN.fullmatch(w[1]) is not None)
+
+
+def shop_owner_text(words: list[str]) -> tuple[str, bool]:
+    """`P shop give|take @user item`. (what to say, did it work)."""
+    word, target = words[0].lower(), parse_user(words[1]) if len(words) > 2 else None
+    found = sa.find(" ".join(words[2:])) if target else None
+    if found is None:
+        return f"❌ Use `{PREFIX}shop {word} @user ghost`, with the name of something in the shop.", False
+    kind, key = found
+    name = shop_name(kind, key)
+    if not coins.set_owned(target, f"{kind}:{key}", word == "give"):
+        return f"<@{target}> {'already owns' if word == 'give' else 'does not own'} **{name}**.", False
+    if word == "take" and shop_using(target, kind, key):
+        profile_store.set(target, **{SHOP_LOOK_KEYS[kind]: None})
+    return (f"<@{target}> now owns **{name}**, for free." if word == "give" else f"<@{target}> doesn't own **{name}** any more. They didn't get P coins back."), True
+
+
+async def shop_open(guild, uid: int, user, rest: str) -> tuple[dict, Optional[ShopView]]:
+    """What to send for `P shop ...`, and the view (or None for a plain answer)."""
+    words = rest.split()
+    kind, key = SHOP_KIND_WORDS.get(rest.lower().strip()), None
+    if words and kind is None:
+        found = sa.find(rest)
+        if found is None:
+            return {"embed": shop_embed(f"❌ There's nothing called that. Open `{PREFIX}shop` to see everything.", discord.Color.red()), "allowed_mentions": NO_PINGS}, None
+        kind, key = found
+    user = await profile_user(guild, uid, user)
+    name = getattr(user, "display_name", None)
+    if not isinstance(name, str):
+        name = await profile_name(guild, uid)
+    view = ShopView(uid, getattr(guild, "id", 0), name, user, kind or "background", key)
+    e, files = await view.page()
+    return {"embed": e, "files": files, "view": view, "allowed_mentions": NO_PINGS}, view
+
+
+async def shop_prefix(message, uid: int, rest: str) -> None:
+    words = rest.split()
+    if words and words[0].lower() in ("give", "take"):
+        if uid != OWNER_ID:
+            e = shop_embed("hahahahaha loser", discord.Color.red())
+        else:
+            text, ok = shop_owner_text(words)
+            e = shop_embed(text, discord.Color.green() if ok else discord.Color.red())
+        await message.channel.send(embed=e, allowed_mentions=NO_PINGS)
+        return
+    kwargs, view = await shop_open(message.guild, uid, message.author, rest)
+    sent = await message.channel.send(**kwargs)
+    if view is not None:
+        view.message = sent

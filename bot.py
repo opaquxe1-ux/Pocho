@@ -1886,6 +1886,7 @@ _include("bot_pochobot")
 _include("bot_roles")
 _include("bot_mafia")
 _include("bot_coins")
+_include("bot_shop")
 
 
 async def join_lobby(channel_id: int, uid: int) -> Optional[str]:
@@ -2510,7 +2511,7 @@ PREFIX_COMMANDS = {
     "start", "end", "rules", "help", "prefix", "hand", "play", "draw", "commands", "leave", "rematch",
     "stats", "leaderboard", "lb", "history", "join", "pocho", "call", "ranked", "rank", "rlb",
     "queue", "unqueue", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "whatsnew", "changelog", "timed", "disable", "enable", "disabled", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles", "tag", "mafia", "coins", "coin", "bal", "balance", "pay",
+    "inv", "inventory", "equip", "unequip", "share", "unshare", "access", "owned", "purge", "market", "profile", "puzzle", "role", "roles", "tag", "mafia", "coins", "coin", "bal", "balance", "pay", "shop", "buy",
 }
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
@@ -2679,6 +2680,7 @@ COMMAND_PAGES = [
     ("bs", "Battleship", ("bs", "battleship", "ships")),
     ("mafia", "Mafia", ("mafia", "maf", "werewolf")),
     ("profile", "Profile", ("profile", "profiles")),
+    ("shop", "P shop", ("shop", "buy", "store")),
     ("coins", "P coins", ("coins", "coin", "money", "balance")),
     ("other", "Settings & more", ("other", "settings", "more", "setting", "misc")),
 ]
@@ -2720,7 +2722,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}rules`: show the rules\n"
             "Slash commands: `/pocho start`, `/pocho join`, `/pocho play`, `/pocho draw`, `/pocho hand`, "
             "`/pocho leave`, `/pocho pocho`, `/pocho call`, `/pocho rematch`, `/pocho ranked`, `/pocho queue`, `/pocho unqueue`, `/pocho rank`, `/pocho rankedlb`, `/pocho stats`, `/pocho leaderboard`, `/pocho history`, `/pocho rules`, `/pocho end`.\n"
-            f"Other games and settings: `{P}commands ms`, `chess`, `4row`, `ttt`, `bs`, `mafia`, `profile`, `coins`, `more` (or use the menu below)"
+            f"Other games and settings: `{P}commands ms`, `chess`, `4row`, `ttt`, `bs`, `mafia`, `profile`, `coins`, `shop`, `more` (or use the menu below)"
         )
     if key == "ms":
         return (
@@ -2792,6 +2794,13 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}disable bs`, `{P}enable bs`: server admins turn it off or on\n"
             "`/battleship`: the slash version"
         )
+    if key == "shop":
+        return (f"**P shop**\n`{P}shop`: buy backgrounds, icons and titles for your profile with P coins. You see each one on your own profile before you pay\n"
+                f"`{P}shop backgrounds`, `{P}shop icons`, `{P}shop titles`: open one part of it\n"
+                f"`{P}shop ghost` (or `{P}buy ghost`): go straight to one thing\n"
+                f"`{P}profile background ocean`, `{P}profile icon ghost`, `{P}profile title night owl`: use something you own. `{P}profile edit` has menus for them too\n"
+                + (f"`{P}shop give @user ghost`, `{P}shop take @user ghost`: hand something out for free, or take it away (bot owner only)\n" if uid == OWNER_ID else "")
+                + f"`/shop`: the slash version\n\n`{P}coins help` tells you how to earn P coins. Uploading your own pictures is still free.")
     if key == "coins":
         return (f"**P coins**\n`{P}coins` (or `{P}coins @user`): how many you have, and what you earned today\n"
                 f"`{P}pay @user 100`: send someone P coins, up to {cn.DAILY_PAY:,} a day. It asks first from {cn.PAY_ASK}\n"
@@ -2808,6 +2817,8 @@ def commands_page(uid: int, key: str = "pocho") -> str:
             f"`{P}profile background` with a picture or GIF attached: your own background\n"
             f"`{P}profile background midnight`, `{P}profile background meadow`, `{P}profile background neon`: the built-in ones\n"
             f"`{P}profile background mine`: back to the one you uploaded\n"
+            f"`{P}profile background ocean`, `{P}profile icon ghost`: use one you bought in `{P}shop`\n"
+            f"`{P}profile title night owl`: a title you bought. `{P}profile title default`: back to the one you earned\n"
             f"`{P}profile icon` with a picture or GIF attached: your own icon in the middle. GIFs play their first {profilecard.TICK * profilecard.MAX_FRAMES // 1000} seconds\n"
             f"`{P}profile icon avatar`: back to your Discord picture\n"
             "\n**🎨 Colours and style**\n"
@@ -2870,8 +2881,8 @@ def commands_page(uid: int, key: str = "pocho") -> str:
         "\n**ℹ️ Info**\n"
         f"`{P}whatsnew`: what changed in the latest update\n"
         f"`{P}market`: the cosmetics market (coming soon)\n"
-        f"`{P}commands [pocho|ms|chess|4row|ttt|bs|mafia|profile|coins|more]`: this help\n"
-        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/mafia`, `/top` (daily or weekly boards), `/profile`, `/coins`, `/pay`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
+        f"`{P}commands [pocho|ms|chess|4row|ttt|bs|mafia|profile|coins|shop|more]`: this help\n"
+        "Slash versions: `/cosmetics` (inventory, equip, unequip, owned), `/winemoji` (set, show, list, submit), `/tictactoe`, `/battleship`, `/mafia`, `/top` (daily or weekly boards), `/profile`, `/coins`, `/pay`, `/shop`, `/puzzle`, `/nuke`, `/commands`, `/whatsnew`"
     )
     if uid == OWNER_ID or roles.has("emojis", uid):
         text += (
@@ -2964,6 +2975,7 @@ OWNER_HELP = (
     f"`{PREFIX}tagrole add @role key [support] Label`: give a role a tag (add `support` to show it only in the support server). `{PREFIX}tagrole remove key`, `{PREFIX}tagrole list`. Emoji slot: `pocho_tag_<key>`\n"
     f"`{PREFIX}mafia test [players] [role] [reveal]`: a practice Mafia game alone against fake players, like `{PREFIX}mafia test 10 jester`. Doesn't count in stats\n"
     f"`{PREFIX}coins add @user 500`, `{PREFIX}coins take @user 500`: give someone P coins out of nowhere, or take them away\n"
+    f"`{PREFIX}shop give @user ghost`, `{PREFIX}shop take @user ghost`: hand out something from the shop for free, or take it away\n"
     f"`{PREFIX}coins @user`: how many P coins they have, and what they earned today. `{PREFIX}coins top` lists the richest\n"
     f"`{PREFIX}coins pay @user 500`: send your own P coins (or `{PREFIX}pay`). You have no daily limit\n"
     f"`{PREFIX}mafia testchat @user`: test only the secret mafia chat, you and one other person\n"
@@ -3070,14 +3082,14 @@ OWNER_PAGES = [
     ("games", "Games & ranked", ("games", "game", "ranked", "elo")),
     ("emoji", "Emojis & badges", ("emoji", "emojis", "badges", "roles")),
     ("cos", "Cosmetics", ("cos", "cosmetics", "skins")),
-    ("coins", "P coins & profiles", ("coins", "coin", "profile", "profiles", "money")),
+    ("coins", "P coins & profiles", ("coins", "coin", "profile", "profiles", "money", "shop")),
     ("bot", "Bot & servers", ("bot", "servers", "server", "restart")),
 ]
 OWNER_PAGE_OF = {
     "ban": "mod", "unban": "mod", "blacklist": "mod", "remove": "mod", "bans": "mod", "resetstats": "mod", "addwin": "mod", "addloss": "mod",
     "games": "games", "end": "games", "skip": "games", "kick": "games", "as": "games", "addelo": "games", "setelo": "games",
     "addemoji": "emoji", "emojis": "emoji", "give": "emoji", "make": "emoji",
-    "coown": "cos", "share": "cos", "owned": "cos", "purge": "cos", "coins": "coins", "profile": "coins",
+    "coown": "cos", "share": "cos", "owned": "cos", "purge": "cos", "shop": "coins", "coins": "coins", "profile": "coins",
 }
 
 
@@ -3702,7 +3714,7 @@ NOPREFIX_WITH_ARGS = {
     "play", "stats", "rank", "call", "prefix", "history", "lb", "leaderboard", "ban", "unban", "blacklist", "remove",
     "kick", "give", "take", "make", "unmake", "as", "addwin", "addloss", "resetstats", "setelo",
     "addelo", "addemoji", "delemoji", "owner", "oc", "noprefix", "tag", "tagrole", "debug", "skip", "end", "restart", "mines", "ms", "reveal", "flag", "chess", "4row", "fourrow", "move", "winemoji", "nuke", "ttt", "tictactoe", "bs", "battleship",
-    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles", "mafia", "coins", "coin", "bal", "balance", "pay",
+    "disable", "enable", "timed", "server", "commands", "equip", "unequip", "share", "unshare", "access", "coown", "uncoown", "owned", "purge", "start", "profile", "puzzle", "role", "roles", "mafia", "coins", "coin", "bal", "balance", "pay", "shop", "buy",
 }
 
 
@@ -3789,6 +3801,8 @@ def match_noprefix(message) -> Optional[tuple[str, str]]:
         return None   # "tag me" is just chat
     if command == "nuke" and not (rest and nk.find_country(rest)):
         return None   # "nuke it" is just chat
+    if command in ("shop", "buy") and not shop_words_ok(command, rest):
+        return None   # "buy me a coffee" is just chat
     if command == "pay" and rest and not (len(rest.split()) == 2 and USER_TOKEN.fullmatch(rest.split()[0]) and rest.split()[1].replace(",", "").isdigit()):
         return None   # "pay attention" is just chat
     if command in ("coins", "coin", "bal", "balance") and rest:
@@ -3974,6 +3988,8 @@ async def handle_prefix(message: discord.Message) -> bool:
         await profile_prefix(message, uid, rest)
     elif command == "puzzle":
         await puzzle_prefix(message, uid, rest)
+    elif command in ("shop", "buy"):
+        await shop_prefix(message, uid, rest)
     elif command == "pay":
         await pay_prefix(message, uid, rest)
     elif command in ("coins", "coin", "bal", "balance"):
