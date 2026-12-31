@@ -69,22 +69,32 @@ class Backup:
         for path in self.files:
             if os.path.exists(path):
                 continue
-            name = os.path.basename(path)
             try:
-                content = self._request("GET", name, raw=True)
+                if self.restore_file(path):
+                    restored.append(os.path.basename(path))
             except BackupError as err:
-                print(f"Backup restore of {name} skipped: {err}")
-                continue
-            if content is None:
-                continue
-            folder = os.path.dirname(os.path.abspath(path))
-            fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
-            with os.fdopen(fd, "wb") as f:
-                f.write(content)
-            os.replace(tmp, path)
-            self.last_hash[path] = hashlib.sha256(content).hexdigest()
-            restored.append(name)
+                print(f"Backup restore of {os.path.basename(path)} skipped: {err}")
         return restored
+
+    def restore_file(self, path: str) -> bool:
+        """Download one file. False if the backup doesn't have it."""
+        content = self._request("GET", os.path.basename(path), raw=True)
+        if content is None:
+            return False
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".tmp")
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+        os.replace(tmp, path)
+        self.last_hash[path] = hashlib.sha256(content).hexdigest()
+        return True
+
+    def put_file(self, path: str) -> None:
+        """Upload one file that never changes under the same name (profile pictures). Does nothing if it's already there."""
+        name = os.path.basename(path)
+        if self._request("GET", name) is not None:
+            return
+        with open(path, "rb") as f:
+            self._request("PUT", name, {"message": f"Backup {name}", "content": base64.b64encode(f.read()).decode()})
 
     # ---- upload ----
 
