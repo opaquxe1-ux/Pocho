@@ -12,6 +12,17 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "4.1",
+        "title": "Mafia: calmer doctors",
+        "sections": [
+            ("💉 Doctor", [
+                "Doctors can't overdose people on purpose any more. Healing the same person several nights in a row can still kill them (25%, 50%, then 75%), so it's a gamble.",
+                "Healing yourself always has at least a 5% chance of killing you.",
+                "Revive still works once per game.",
+            ]),
+        ],
+    },
+    {
         "version": "4.0",
         "title": "Style your own role",
         "sections": [

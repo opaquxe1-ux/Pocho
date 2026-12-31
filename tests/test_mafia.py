@@ -57,20 +57,19 @@ g = ward(W); risks = []
 for _ in range(5): risks.append(g.heal_risk(2, 5)); check(night(g, (2, 5))["dead"] == [], "lucky heals")
 check(risks == [0, .25, .5, .75, .75] and g.heal_risk(3, 5) == 0 and g.heal_risk(2, 6) == 0, f"risk grows per doctor and person {risks}")
 night(g, (2, 6)); check(g.heal_risk(2, 5) == 0, "someone else resets it");
-g = ward(W); night(g, (2, 5)); g.rng.roll = 0.0; r = night(g, (2, 5), (1, 5)); check(r["dead"] == [5] and r["accidents"] == [(2, 5)] and g.cause[5] == "overdose" and not g.overdosed, "accidental overdose isn't on purpose")
-g = ward(W); check(refused(g.pick, 2, 2, "overdose") and not refused(g.pick, 2, 2), "can heal yourself, not overdose yourself")
-r = night(g, (2, 5, "overdose")); check(r["dead"] == [5] and g.overdosed == {2: [5]} and g.cause[5] == "overdose", "lethal overdose")
-check(g.revive_chance(2, 5) == m.REVIVE_CHANCE_GUILTY and g.revive_chance(3, 5) == 1, "guilty doctor is bad at it, the clean one isn't")
-check(refused(g.pick, 3, 6, "revive") and 6 in g.targets(3, "revive") and 3 not in g.targets(3, "revive"), "living people are listed, and refused")
-r = night(g, (2, 5, "revive")); check(r["failed"] == [(2, 5)] and 5 not in g.alive and g.targets(2, "revive") == [] and refused(g.pick, 2, 5, "revive"), "a failed try uses up the one revive")
-r = night(g, (3, 5, "revive"), (1, 6)); check(r["revived"] == [5] and 5 in g.alive and r["dead"] == [6] and g.overdosed == {2: [5]}, "the other doctor manages; guilt stays")
-check(g.targets(3, "revive") == [] and refused(g.pick, 3, 6, "revive"), "one revive per doctor per game")
-g2 = ward(W); night(g2, (2, 5, "overdose"), (1, 6)); check(g2.revive_chance(2, 6) == 1 and night(g2, (2, 6, "revive"))["revived"] == [6], "guilty doctor still revives knife victims")
-r = night(g, (2, 7, "overdose"), (3, 7)); check(r["dead"] == [] and r["saved"] and g.overdosed == {2: [5]}, "another doctor's heal beats an overdose")
+g = ward(W); night(g, (2, 5)); g.rng.roll = 0.0; r = night(g, (2, 5), (1, 5)); check(r["dead"] == [5] and r["accidents"] == [(2, 5)] and g.cause[5] == "overdose", "healing too often kills")
+g = ward(W); check(g.heal_risk(2, 2) == 0.05 and g.heal_risk(2, 3) == 0, "healing yourself has a 5% risk"); check(refused(g.pick, 2, 5, "overdose") and g.targets(2, "overdose") == [] and not refused(g.pick, 2, 2), "no overdosing on purpose, healing yourself is fine")
+g = ward(W); g.rng.roll = 0.2; night(g, (2, 1)); r = night(g, (2, 1), (1, 5)); check(r["dead"] == [1, 5] and g.cause[1] == "overdose" and g.winner() == "town", "a doctor can overheal the mafia")
+g = ward(W); night(g, (1, 5)); check(refused(g.pick, 3, 6, "revive") and 6 in g.targets(3, "revive") and 3 not in g.targets(3, "revive"), "living people are listed, and refused")
+r = night(g, (3, 5, "revive"), (1, 6)); check(r["revived"] == [5] and 5 in g.alive and r["dead"] == [6], "revived")
+check(g.targets(3, "revive") == [] and refused(g.pick, 3, 6, "revive") and night(g, (2, 6, "revive"))["revived"] == [6], "one revive per doctor per game")
+g = ward(W); night(g, (2, 5)); g.rng.roll = 0.0; night(g, (2, 5)); g.rng.roll = 0.99; check(5 not in g.alive and night(g, (2, 5, "revive"))["revived"] == [5], "a doctor can bring back their own accident")
 g.leave(8); check(8 not in g.targets(3, "revive"), "people who left can't be revived")
 g = ward(W); g.end_night(); g.start_vote()
 for u in (2, 3, 4): g.vote(u, 9)
 g.end_vote(); check(g.cause[9] == "voted" and night(g, (2, 9, "revive"))["revived"] == [9], "voted-out players can come back")
+g = ward(W); g.rng.roll = 0.04; r = night(g, (2, 2)); check(r["dead"] == [2] and r["accidents"] == [(2, 2)], "a self-heal can go wrong")
+g = ward(W); g.rng.roll = 0.06; check(night(g, (2, 2))["dead"] == [] and g.heal_risk(2, 2) == 0.25, "usually fine, and the normal risk takes over")
 g = ward(["mafia"] * 3 + W[1:]); r = night(g, (1, 7), (2, 8), (3, 9), (4, 8)); check(r["dead"] == [7, 9] and r["saved"], "every mafia member has their own kill, a heal stops one")
 g = ward(["mafia"] * 2 + W[1:]); check(night(g, (1, 7), (2, 7))["dead"] == [7], "same pick, one death")
 g = ward(["mafia"] * 2 + W[1:]); check(sorted(night(g, (1, 2), (2, 1))["dead"]) == [1, 2] and g.winner() == "town", "mafia who kill each other lose")
@@ -86,6 +85,7 @@ for _ in range(2): g.end_night(); g.start_vote(); g.end_vote()
 check(g.quiet_rounds == 2, "quiet rounds counted")
 
 # ---------------- fake Discord
+m.SELF_HEAL_RISK = 0     # the full games below must not depend on luck
 class Msg:
     def __init__(self, ch, kw): self.ch, self.kw, self.edits = ch, kw, []
     async def edit(self, **kw): self.edits.append(kw)
@@ -200,7 +200,7 @@ async def full_game():
     await press(i.shown()["view"], f"P{U[4]}", U[1])
     i = await press(rv, label, U[3]); i = await press(i.shown()["view"], f"P{U[0]}", U[3]); k = i.shown(); check("is 🔪 **mafia**!" in k["embed"].description and [b.label for b in k["view"].children] == ["Announce (once per game)"], "detective result is private")
     everything = " ".join(seen(U[0]) + seen(U[1]) + DMS[U[0]] + DMS[U[1]]); check(f"P{U[0]}" not in everything and f"P{U[1]}" not in everything and str(U[0]) not in everything, "the chat never names a mafia member")
-    i = await press(rv, label, U[2]); check([b.label for b in i.shown()["view"].children] == ["Heal", "Lethal overdose", "Revive"], "doctor's choices")
+    i = await press(rv, label, U[2]); check([b.label for b in i.shown()["view"].children] == ["Heal", "Revive"], "doctor's choices")
     i = await press(i.shown()["view"], "Revive", U[2]); i = await press(i.shown()["view"], f"P{U[5]}", U[2]); check("still alive" in i.shown()["embed"].description and U[2] not in g.picks, "reviving the living is free")
     i = await press(i.shown()["view"], "Back", U[2]); i = await press(i.shown()["view"], "Heal", U[2]); await press(i.shown()["view"], f"P{U[6]}", U[2]); check(g.treatments[U[2]] == "heal", "healing")
     await until(lambda: g.phase == "day", "day 1"); await until(lambda: "Day 1" in words(t.message), "day post")
@@ -265,7 +265,7 @@ async def slash():
     await bot.mafia_slash.callback(i, "stats", SimpleNamespace(id=U[4])); check(str(U[4]) in i.followup.send.call_args.kwargs["embed"].description, "/mafia stats user")
 
 async def doctor_game():
-    """Overdose, revive, shame and the reveal switch, through the real loop."""
+    """Revive and the reveal switch, through the real loop."""
     bot.MAFIA_NIGHT = bot.MAFIA_VOTE = 5; bot.MAFIA_DAY = 0.05; bot.MAFIA_MIN_NIGHT = 0.01; bot.MAFIA_TICK = 0.005
     ch = Channel(40); await bot.handle_prefix(message(ch, U[0], "P mafia")); t = bot.mafia_tables[40]; lab = "Dead players' roles: show/hide"
     check("hidden until the end" in words(ch.sent[-1]), "hidden by default"); bot.maf_join(t, U[1], "x")
@@ -280,14 +280,13 @@ async def doctor_game():
     async def vote(who=None):
         await until(lambda: isinstance(t.view, bot.MafiaVoteView), "vote")
         for u in g.alive[:]: g.vote(u, who if who and u != who else m.SKIP)
-    tx = await night((U[0], U[4], "overdose"), (U[1], U[4]), (U[2], U[4]), (U[3], U[1]))
-    check(f"<@{U[4]}> was found dead" in tx and "They were 🧑‍🌾 **Villager**" in tx and g.overdosed == {U[0]: [U[4]]}, "role shown when switched on")
-    check("overdosed" in t.doctor_notes[U[0]] and "overdosed" in bot.maf_secret_embed(t, U[0]).description, "doctor hears how it went"); await vote()
+    tx = await night((U[0], U[6]), (U[1], U[4]), (U[2], U[4]), (U[3], U[1]))
+    check(f"<@{U[4]}> was found dead" in tx and "They were 🧑‍🌾 **Villager**" in tx, "role shown when switched on")
+    check("you healed" in t.doctor_notes[U[0]] and "you healed" in bot.maf_secret_embed(t, U[0]).description, "doctor hears how it went"); await vote()
     tx = await night((U[0], U[4], "revive"), (U[1], U[5]), (U[2], U[5]), (U[3], U[2])); check(f"<@{U[4]}> was **revived**" in tx and U[4] in g.alive and U[5] not in g.alive, "revived in the morning"); await vote(U[6])
     await night((U[0], U[0]), (U[1], U[3]), (U[2], U[3]), (U[3], U[4])); await until(lambda: t.closed or isinstance(t.view, bot.MafiaVoteView), "x")
     if not t.closed: await vote(U[4])
-    await t.task; end = words(ch.sent[-1]); check("The mafia wins" in end and "Shame" in end and f"<@{U[0]}> gave <@{U[4]}> a **lethal overdose**" in end, "shamed, even though the victim came back")
-    check(bot.maf_shame_embed(t, "town") is None, "no shame when the town wins")
+    await t.task; end = words(ch.sent[-1]); check("The mafia wins" in end, "mafia wins")
 
 async def test_mode():
     ch = Channel(30); await bot.handle_prefix(message(ch, U[0], "P mafia test")); check("loser" in words(ch.sent[-1]) and 30 not in bot.mafia_tables, "owner only")
