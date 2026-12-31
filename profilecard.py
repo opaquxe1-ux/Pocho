@@ -1,7 +1,8 @@
 """The `P profile` picture, drawn with Pillow only (no Discord code).
 
 `render(card, look)` returns PNG bytes.
-    card = {"name", "title", "badges": [kind, ...], "stats": [{"game", "value", "detail", "accent"}, ... up to 8, four per side]}
+    card = {"name", "title", "badges": [kind, ...], "stats": [{"game", "value", "detail", "accent"}, ... up to 8, four per side],
+            "coins": number or None}
     look = {"background": a built-in key or picture bytes, "icon": picture bytes or None, "own_icon": bool,
             "colors": {part: 0xRRGGBB}, "opacity": 0-100, "box": bool}
 `render_animated(card, look)` does the same for a moving background or icon and returns a GIF.
@@ -466,21 +467,21 @@ def render_animated(card: dict, look: dict, max_bytes: int = 7_500_000) -> bytes
         work = size[0] * size[1] / step
         if allowed is not None and work > allowed and size[0] > 320:
             continue                            # the last try says this one would be too big as well
-        gif = _animate(layers, backs, icons, look, colors, fixed_colors, size, range(0, count, step), TICK * step)
+        gif = _animate(layers, backs, icons, look, colors, fixed_colors, size, range(0, count, step), TICK * step, card.get("coins"))
         if len(gif) <= max_bytes:
             break
         allowed = work * max_bytes / len(gif) * 1.1
     return gif
 
 
-def _animate(layers, backs, icons, look, colors, fixed_colors, size, ticks, duration) -> bytes:
+def _animate(layers, backs, icons, look, colors, fixed_colors, size, ticks, duration, coins=None) -> bytes:
     k = size[0] / W
     dark, light = (x.resize(size, Image.LANCZOS) for x in layers)
     through = ImageChops.subtract(light, dark)
     frost = Image.new("L", size, 0)             # where the background is blurred
     d = ImageDraw.Draw(frost)
-    for box in PANELS + ([NAME_BOX] if look.get("box") else []):
-        d.rounded_rectangle([v * k for v in box], 18 * k, fill=255)
+    for box in PANELS + ([NAME_BOX] if look.get("box") else []) + ([_coin_box(coins)] if coins is not None else []):
+        d.rounded_rectangle([v * k for v in box], min(18, (box[3] - box[1]) / 2) * k, fill=255)
     x0, y0, side = PICTURE
     spot, wide = (round(x0 * k), round(y0 * k)), round(side * k)
     hole = Image.new("L", (wide * 2, wide * 2), 0)
@@ -531,6 +532,12 @@ NAME_BOX = (350, 446, 674, 530)
 PANELS = [(28, 64, 326, 512), (698, 64, 996, 512), (350, 22, 674, 92)]
 
 
+def _coin_box(coins: int) -> tuple:
+    """The little coin bar under the title, as wide as its number needs."""
+    half = (_width(f"{coins:,}", "bold", 15) + 58) / 2
+    return (512 - half, 536, 512 + half, 568)
+
+
 def _compose(card: dict, look: dict) -> Image.Image:
     colors, opacity = colors_of(look)
     back = look.get("background")
@@ -577,4 +584,11 @@ def _compose(card: dict, look: dict) -> Image.Image:
     _text(d, 512, 474, name, ns, rgb(colors["name"]), align="mid")
     if title:
         _text(d, 512, 509, title, ts, rgb(colors["title"]), align="mid")
+    if card.get("coins") is not None:
+        box = _coin_box(card["coins"])
+        _panel(img, soft, box, colors, opacity, radius=16)
+        d, x, y = _pen(img), box[0] + 23, 552
+        d.ellipse(_box(x - 11, y - 11, x + 11, y + 11), fill=(255, 200, 60), outline=(190, 130, 20), width=2 * S)
+        _text(d, x, y, "P", 13, (130, 84, 8), align="mid", shadow=False)
+        _text(d, x + 19, y, f"{card['coins']:,}", 15, rgb(colors["numbers"]))
     return img.resize((W, H), Image.LANCZOS)

@@ -193,4 +193,11 @@ async def mafia_slash(interaction: discord.Interaction, action: Optional[str] = 
     await interaction.followup.send(embed=e or maf_embed("🔪 Mafia", "Done.", discord.Color.green()), ephemeral=True)
 
 
-EXTRA_SLASH = [mafia_slash, puzzle_slash, profile_slash, top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]
+@app_commands.command(name="coins", description="Your Pocho coins, the richest players, or how to earn them")
+@app_commands.describe(show="What to show (default: a balance)", user="Whose balance (default: you)")
+@app_commands.choices(show=[app_commands.Choice(name="richest players", value="top"), app_commands.Choice(name="how to earn coins", value="help")])
+async def coins_slash(interaction: discord.Interaction, show: Optional[str] = None, user: Optional[discord.User] = None):
+    await interaction.response.send_message(embed=coins_embed(show or (str(user.id) if user else ""), interaction.user.id), allowed_mentions=NO_PINGS)
+
+
+EXTRA_SLASH = [coins_slash, mafia_slash, puzzle_slash, profile_slash, top_slash, tictactoe_slash, battleship_slash, cosmetics_slash, winemoji_slash, nuke_slash_cmd, commands_slash_cmd, whatsnew_slash_cmd]

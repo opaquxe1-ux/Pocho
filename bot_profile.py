@@ -18,7 +18,7 @@ PROFILE_UPLOAD_SECONDS = 15
 profile_uploaded: dict[int, float] = {}
 PROFILE_PART_NAMES = {"outline": "Outlines", "name": "Name", "title": "Title", "text": "Game names and details", "numbers": "Win counts", "panels": "Panels"}
 PROFILE_PART_ALIASES = {"outlines": "outline", "border": "outline", "borders": "outline", "number": "numbers", "wins": "numbers", "panel": "panels", "stats": "text"}
-PROFILE_DRAWING = 1         # raise this when the drawing changes, so old finished cards aren't reused
+PROFILE_DRAWING = 2         # raise this when the drawing changes, so old finished cards aren't reused
 PROFILE_WORDS = {"edit", "background", "bg", "icon", "color", "colour", "colors", "colours", "opacity", "box", "reset", "help", "clear", "block", "unblock"}
 
 
@@ -65,7 +65,7 @@ def profile_card_data(guild_id: int, uid: int, name: str, fallback: str = "") ->
         ("minesweeper", mines_wins >= 25), ("solver", solved >= 25), ("streak", streak >= 7), ("tester", roles.has("tester", uid))) if earned]
     if "tester" in badges[5:]:          # only five fit, and testers were given theirs by hand
         badges = badges[:4] + ["tester"]
-    return {"name": name, "fallback": fallback, "title": title, "badges": badges[:5], "stats": stats}
+    return {"name": name, "fallback": fallback, "title": title, "badges": badges[:5], "stats": stats, "coins": coins.balance(uid)}
 
 
 # ---------------- pictures

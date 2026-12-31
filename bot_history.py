@@ -30,6 +30,7 @@ def record_game(kind: str, game) -> None:
             players = list(game.players)
             extra = {"fleets": game.fleets} if kind == "bs" else {}
         game_log.add(kind, players, result, game.reason, game.moves, extra, game.channel_id)
+        coins_safely(kind, coin_board_game, kind, game, players, result)
         if not any(ca.is_bot(p) for p in players):   # games against the bot don't count for the boards
             period_stats.record(kind, players, result)
     except Exception as err:
