@@ -453,7 +453,10 @@ def render_animated(card: dict, look: dict, max_bytes: int = 7_500_000) -> bytes
     pixel, so every frame is just: black version + background x (white - black). Fast enough for a small host."""
     colors, opacity = colors_of(look)
     back, icon = look.get("background"), look.get("icon")
-    backs = _unpack(back) if is_animated(back) else [_builtin(back) if isinstance(back, str) else back]
+    try:
+        backs = _unpack(back) if is_animated(back) else [_builtin(back) if isinstance(back, str) else back]
+    except Exception:           # a shop background whose picture is missing
+        backs = [_builtin("midnight")]
     icons = _unpack(icon) if is_animated(icon) else []
     both = math.lcm(len(backs), len(icons) or 1)
     count = both if both <= MAX_FRAMES else max(len(backs), len(icons))

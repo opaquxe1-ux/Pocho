@@ -51,6 +51,12 @@ def profile_need(uid: int, upload: bool = False) -> Optional[str]:
     return None if now["until"] > time.time() else "edit"
 
 
+def profile_span(seconds: int) -> str:
+    """"2 hours", "90 minutes", "1 hour"."""
+    n, unit = (seconds // 3600, "hour") if seconds >= 3600 and seconds % 3600 == 0 else (seconds // 60, "minute")
+    return _plural(n, unit)
+
+
 def profile_full_text() -> str:
     return f"You already have {profilestore.MAX_CUSTOM} custom profiles, which is the most. Delete one with `{PREFIX}profile delete <name>`."
 
@@ -142,9 +148,9 @@ async def profile_ask(send, uid: int, kind: str, then, name: str = "", copy: boo
         return await say(f"❌ {profile_full_text()}", True) and None
     price, have = PROFILE_PRICES[kind], coins.balance(uid)
     now = discord.utils.escape_markdown(profile_store.active(uid)["name"])
-    text = {"new": f"A new custom profile costs {coin_text(price)}. You can change it for free for the first {PROFILE_FREE // 3600} hours. "
-                   f"After that, {PROFILE_EDIT // 60} minutes of changes cost {coin_text(PROFILE_PRICES['edit'])}.",
-            "edit": f"The free time for **{now}** is over. {coin_text(price)} lets you change everything on it for {PROFILE_EDIT // 60} minutes.",
+    text = {"new": f"A new custom profile costs {coin_text(price)}. You can change it for free for the first {profile_span(PROFILE_FREE)}. "
+                   f"After that, {profile_span(PROFILE_EDIT)} of changes cost {coin_text(PROFILE_PRICES['edit'])}.",
+            "edit": f"The free time for **{now}** is over. {coin_text(price)} lets you change everything on it for {profile_span(PROFILE_EDIT)}.",
             "gif": f"Using GIFs costs {coin_text(price)} extra. You pay it once, and then **{now}** can have as many as you like."}[kind] + f"\n\nYou have {coin_text(have)}."
     if have < price:
         return await say(f"{text} You need {price - have:,} more.", True) and None
@@ -223,7 +229,7 @@ def backup_profile_pictures() -> list[str]:
             done.append(name)
     if done:
         profile_store.mark_saved(done)
-    return done
+    return done + panel_backup_pictures()
 
 
 def _profile_draw(uid: int, card: dict, look: dict, avatar: Optional[bytes], still: bool) -> bytes:
@@ -356,12 +362,13 @@ class ProfileEditView(GuardedView):
         options += [discord.SelectOption(label=shop_name("background", k), value=k, default=k == now) for k in shop_owned(self.uid, "background")]
         if look.get("bg_file"):
             options.append(discord.SelectOption(label="My picture", value="upload", default=now == "upload"))
+        options = options[:24] + options[-1:] if len(options) > 25 else options         # Discord's limit
         self._select("Background", options, self.pick_background)
         self._select("Change a colour...", [discord.SelectOption(label=label, value=key) for key, label in PROFILE_PART_NAMES.items()], self.pick_color)
         if shop_owned(self.uid, "title"):
             self._select("Title", [discord.SelectOption(label="Title: the one you earned", value="default", default=not look.get("title"))] + [
-                discord.SelectOption(label=f"Title: {shop_name('title', k)}", value=k, default=k == look.get("title")) for k in shop_owned(self.uid, "title")], self.pick_title, 3)
-        icons = shop_owned(self.uid, "icon")
+                discord.SelectOption(label=f"Title: {shop_name('title', k)}", value=k, default=k == look.get("title")) for k in shop_owned(self.uid, "title")[:24]], self.pick_title, 3)
+        icons = shop_owned(self.uid, "icon")[:23]
         if icons:
             using = look.get("shop_icon") or ("upload" if look.get("own_icon") else "avatar")
             choices = [("avatar", "Discord avatar")] + ([("upload", "My picture")] if look.get("icon_file") else []) + [(k, shop_name("icon", k)) for k in icons]
@@ -740,7 +747,7 @@ class ProfileDeleteView(GuardedView):
 def profile_prices_text() -> str:
     p = PROFILE_PRICES
     return (("Custom profiles cost P coins." if profile_charging() else "Custom profiles are **free** right now. These prices aren't on yet:") +
-            f"\n\n**New custom profile:** {coin_text(p['new'])}, with {PROFILE_FREE // 3600} hours of free changes\n**Changing it later:** {coin_text(p['edit'])} for {PROFILE_EDIT // 60} minutes\n"
+            f"\n\n**New custom profile:** {coin_text(p['new'])}, with {profile_span(PROFILE_FREE)} of free changes\n**Changing it later:** {coin_text(p['edit'])} for {profile_span(PROFILE_EDIT)}\n"
             f"**Using GIFs on it:** {coin_text(p['gif'])} **extra**, once for each profile. A new profile with GIFs is {coin_text(p['new'] + p['gif'])} in total\n\n"
             "Free: your normal profile with its colours, built-in backgrounds and things from the shop, and switching between profiles.")
 

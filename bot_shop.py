@@ -51,8 +51,8 @@ def shop_set_price(rest: str) -> tuple[str, bool]:
 
 def shop_prices_text() -> str:
     p = PROFILE_PRICES
-    parts = [f"**Custom profiles**{'' if profile_charging() else ' (free right now)'}\nNew custom profile: **{p['new']:,}**\nChanging it later: **{p['edit']:,}** for {PROFILE_EDIT // 60} minutes\nGIFs: **{p['gif']:,}** extra, once for each profile"]
-    parts += [f"**{sa.KINDS[kind]}**\n" + "\n".join(f"{name}: **{price:,}**" for name, price in items.values()) for kind, items in sa.ITEMS.items()]
+    parts = [f"**Custom profiles**{'' if profile_charging() else ' (free right now)'}\nNew custom profile: **{p['new']:,}**\nChanging it later: **{p['edit']:,}** for {profile_span(PROFILE_EDIT)}\nGIFs: **{p['gif']:,}** extra, once for each profile"]
+    parts += [f"**{sa.KINDS[kind]}**\n" + "\n".join(f"{name}: **{price:,}**" for name, price in sa.on_sale(kind).values()) for kind in sa.ITEMS]
     return "All prices in P coins.\n\n" + "\n\n".join(parts)
 
 
@@ -107,9 +107,10 @@ class ShopView(GuardedView):
         self._select("What are you looking for?", [discord.SelectOption(label=label, value=k, default=k == self.kind) for k, label in SHOP_PAGES.items()], self.pick_kind)
         if self.kind == "profile":
             return self._profile_button()
-        self._select("Look at one...", [discord.SelectOption(
-            label=name, value=key, description="You own this" if shop_owns(self.uid, self.kind, key) else f"{price:,} P coins", default=key == self.key)
-            for key, (name, price) in sa.ITEMS[self.kind].items()], self.pick_item)
+        if sa.on_sale(self.kind):
+            self._select("Look at one...", [discord.SelectOption(
+                label=name, value=key, description="You own this" if shop_owns(self.uid, self.kind, key) else f"{price:,} P coins", default=key == self.key)
+                for key, (name, price) in sa.on_sale(self.kind).items()], self.pick_item)
         if self.key is None:
             return
         price = self.shown = sa.ITEMS[self.kind][self.key][1]
@@ -175,7 +176,7 @@ class ShopView(GuardedView):
             text = f"{have}\n\n**{sa.KINDS[self.kind]}**\n"
             if self.kind == "title":
                 text += "The line under your name on your profile.\n\n" + "\n".join(
-                    f"**{name}**: " + ("you own this" if shop_owns(self.uid, "title", key) else coin_text(price)) for key, (name, price) in sa.ITEMS["title"].items())
+                    f"**{name}**: " + ("you own this" if shop_owns(self.uid, "title", key) else coin_text(price)) for key, (name, price) in sa.on_sale("title").items())
             else:
                 text += "Pick one below to see it on your own profile before you buy." + (f"\nYou own: {', '.join(mine)}" if mine else "")
             text += "\n\nWant your own pictures? Pick **Custom profiles** in the menu."
@@ -216,7 +217,9 @@ class ShopView(GuardedView):
         if self.key is None:            # they pressed Back a moment earlier
             return await self.show(interaction)
         price = sa.ITEMS[self.kind][self.key][1]
-        if price != self.shown and not shop_owns(self.uid, self.kind, self.key):
+        if f"{self.kind}:{self.key}" in sa.HIDDEN and not shop_owns(self.uid, self.kind, self.key):
+            self.note = "❌ This isn't for sale any more."
+        elif price != self.shown and not shop_owns(self.uid, self.kind, self.key):
             self.note = "The price changed just now, so nothing was paid. Press Buy again if you still want it."
         elif coins.buy(self.uid, f"{self.kind}:{self.key}", price):       # refuses if it's already theirs, so a double tap is safe
             self.note = "✅ It's yours!"
@@ -301,6 +304,8 @@ def shop_words_ok(command: str, rest: str) -> bool:
         return True
     if command == "shop" and (w == ["prices"] or len(w) > 2 and w[0] == "price" and (w[-1] == "default" or w[-1].replace(",", "").isdigit())):
         return True
+    if command == "shop" and (w[0] in ("remove", "restore") and sa.find(" ".join(w[1:])) or w[0] == "add" and len(w) > 3 and w[1] in SHOP_KIND_WORDS and w[2].replace(",", "").isdigit()):
+        return True
     return sa.find(rest) is not None or rest.lower().strip() in SHOP_KIND_WORDS or command == "shop" and (
          len(w) > 2 and w[0] in ("give", "take") and USER_TOKEN.fullmatch(w[1]) is not None)
 
@@ -326,7 +331,7 @@ async def shop_open(guild, uid: int, user, rest: str, send) -> tuple[dict, Optio
     kind, key = SHOP_KIND_WORDS.get(rest.lower().strip()), None
     if words and kind is None:
         found = sa.find(rest)
-        if found is None:
+        if found is None or ":".join(found) in sa.HIDDEN and not shop_owns(uid, *found):
             return {"embed": shop_embed(f"❌ There's nothing called that. Open `{PREFIX}shop` to see everything.", discord.Color.red()), "allowed_mentions": NO_PINGS}, None
         kind, key = found
     user = await profile_user(guild, uid, user)
@@ -343,11 +348,11 @@ async def shop_prefix(message, uid: int, rest: str) -> None:
     if rest.lower().strip() == "prices":
         await message.channel.send(embed=shop_embed(shop_prices_text()), allowed_mentions=NO_PINGS)
         return
-    if words and words[0].lower() in ("give", "take", "price"):
+    if words and words[0].lower() in ("give", "take", "price", "add", "remove", "restore"):
         if uid != OWNER_ID:
             e = shop_embed("hahahahaha loser", discord.Color.red())
         else:
-            text, ok = shop_set_price(" ".join(words[1:])) if words[0].lower() == "price" else shop_owner_text(words)
+            text, ok = await panel_shop_command(message, words) if words[0].lower() in ("add", "remove", "restore") else shop_set_price(" ".join(words[1:])) if words[0].lower() == "price" else shop_owner_text(words)
             e = shop_embed(text, discord.Color.green() if ok else discord.Color.red())
         await message.channel.send(embed=e, allowed_mentions=NO_PINGS)
         return

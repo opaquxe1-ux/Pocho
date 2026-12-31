@@ -8,7 +8,9 @@ Environment variables:
   UPDATE_BRANCH  default "main"
   UPDATE_TOKEN   a fine-grained token with Contents READ on that repo (needed because it is private)
 """
+import base64
 import io
+import json
 import os
 import re
 import shutil
@@ -106,7 +108,7 @@ class Updater:
                         f.write(data)
             env = dict(os.environ)
             for key in ("ACTIVE_FILE", "HISTORY_FILE", "BLOCKLIST_FILE", "ROLES_FILE", "RATINGS_FILE",
-                        "PREFIXES_FILE", "FLAGS_FILE", "RESTART_FILE", "MINES_FILE", "MINES_SETTINGS_FILE", "CHESS_FILE", "CHESS_STATS_FILE", "CHESS_SETTINGS_FILE", "WINEMOJI_FILE", "WINEMOJI_LIBRARY_FILE", "COSMETICS_FILE", "FOURROW_FILE", "FOURROW_STATS_FILE", "WHATSNEW_FILE", "ERRORS_FILE", "TICTACTOE_FILE", "TICTACTOE_STATS_FILE", "BATTLESHIP_FILE", "BATTLESHIP_STATS_FILE", "GAMELOG_FILE", "PERIODSTATS_FILE", "PUZZLE_FILE", "CUSTOMROLES_FILE", "ROLETAGS_FILE", "MAFIA_STATS_FILE", "MAFIA_ROOMS_FILE", "PROFILES_FILE", "PRICES_FILE", "PROFILE_DIR", "COINS_FILE"):
+                        "PREFIXES_FILE", "FLAGS_FILE", "RESTART_FILE", "MINES_FILE", "MINES_SETTINGS_FILE", "CHESS_FILE", "CHESS_STATS_FILE", "CHESS_SETTINGS_FILE", "WINEMOJI_FILE", "WINEMOJI_LIBRARY_FILE", "COSMETICS_FILE", "FOURROW_FILE", "FOURROW_STATS_FILE", "WHATSNEW_FILE", "ERRORS_FILE", "TICTACTOE_FILE", "TICTACTOE_STATS_FILE", "BATTLESHIP_FILE", "BATTLESHIP_STATS_FILE", "GAMELOG_FILE", "PERIODSTATS_FILE", "PUZZLE_FILE", "CUSTOMROLES_FILE", "ROLETAGS_FILE", "MAFIA_STATS_FILE", "MAFIA_ROOMS_FILE", "PROFILES_FILE", "PRICES_FILE", "PANEL_FILE", "PROFILE_DIR", "COINS_FILE"):
                 env[key] = os.path.join(tmp, key.lower() + ".tmp")
             for key in ("DISCORD_TOKEN", "BACKUP_REPO", "BACKUP_TOKEN", "UPDATE_TOKEN"):
                 env.pop(key, None)  # the test import needs no secrets
@@ -134,6 +136,10 @@ class Updater:
                 except OSError:
                     old[name] = None
                 tmp = path + ".new"
+                if files[name] is None:         # only when going back: a file the old version didn't have
+                    if os.path.exists(path):
+                        os.remove(path)
+                    continue
                 with open(tmp, "wb") as f:
                     f.write(files[name])
                 os.replace(tmp, path)
@@ -148,6 +154,39 @@ class Updater:
                     with open(path, "wb") as f:
                         f.write(data)
             raise UpdateError(f"Couldn't write the files ({type(err).__name__}); nothing was changed.") from None
+        self._keep(old)
+
+    # ---- going back
+    @property
+    def previous_path(self) -> str:
+        return os.path.join(self.app_dir, "previous_version.json")
+
+    def _keep(self, old: dict) -> None:
+        """Remember what the files were before this change, for `P rollback`."""
+        try:
+            tmp = self.previous_path + ".new"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({n: None if d is None else base64.b64encode(d).decode() for n, d in old.items()}, f)
+            os.replace(tmp, self.previous_path)
+        except OSError as err:
+            print(f"Couldn't keep the previous version: {type(err).__name__}")
+
+    def rollback_sync(self) -> list[str]:
+        """Put back the files from before the last update (or before the last rollback). Returns their names."""
+        try:
+            with open(self.previous_path, encoding="utf-8") as f:
+                old = {n: None if d is None else base64.b64decode(d) for n, d in json.load(f).items() if ALLOWED.match(n)}
+        except (OSError, ValueError, AttributeError):
+            raise UpdateError("There's no earlier version to go back to yet. It's kept from the next update on.") from None
+        whole = {}
+        for name in os.listdir(self.app_dir):
+            if ALLOWED.match(name):
+                with open(os.path.join(self.app_dir, name), "rb") as f:
+                    whole[name] = f.read()
+        whole.update(old)
+        self.check_loads({n: d for n, d in whole.items() if d is not None})
+        self.install(old, sorted(old))
+        return sorted(old)
 
     def update_sync(self) -> list[str]:
         """Download, check and install. Returns the names of the files that changed."""
