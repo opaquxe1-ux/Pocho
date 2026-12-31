@@ -2797,6 +2797,7 @@ def commands_page(uid: int, key: str = "pocho") -> str:
     if key == "shop":
         return (f"**P shop**\n`{P}shop`: buy backgrounds, icons and titles for your profile with P coins. You see each one on your own profile before you pay\n"
                 f"`{P}shop backgrounds`, `{P}shop icons`, `{P}shop titles`: open one part of it\n"
+                f"`{P}shop profiles`: get a custom profile, for your own pictures\n"
                 f"`{P}shop ghost` (or `{P}buy ghost`): go straight to one thing\n"
                 f"`{P}profile background ocean`, `{P}profile icon ghost`, `{P}profile title night owl`: use something you own. `{P}profile edit` has menus for them too\n"
                 f"`{P}inv profiles`: everything you own for your profile\n"

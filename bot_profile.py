@@ -635,6 +635,11 @@ def profile_clean_name(text: str) -> str:
     return " ".join(re.sub(r"<[^>]*>|[`@#*_~|<>]", "", text).split())[:20].strip()
 
 
+def profile_made_text(uid: int) -> str:
+    return (f"This is **{profile_store.active(uid)['name']}**, and it's in use now. Style it with `{PREFIX}profile edit`, "
+            f"or send `{PREFIX}profile background` with a picture. {profile_time_text(uid)}")
+
+
 def profile_list_text(uid: int) -> str:
     rows, paying = profile_store.profiles(uid), profile_charging()
     lines = []
@@ -764,7 +769,7 @@ async def profile_manage(message, uid: int, words: list[str]) -> bool:
             return False
 
         async def then():
-            await say(f"This is **{profile_store.active(uid)['name']}**, and it's in use now. Style it with `{P}profile edit`, or send `{P}profile background` with a picture. {profile_time_text(uid)}", "ok")
+            await say(profile_made_text(uid), "ok")
             await profile_prefix(message, uid, "")
         await profile_ask(message.channel.send, uid, "new", then, text)
         return False

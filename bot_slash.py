@@ -219,11 +219,11 @@ async def pay_slash(interaction: discord.Interaction, user: discord.User, amount
 
 @app_commands.command(name="shop", description="Buy backgrounds, icons and titles for your profile with P coins")
 @app_commands.describe(show="Which part to open")
-@app_commands.choices(show=[app_commands.Choice(name=label, value=key) for key, label in sa.KINDS.items()])
+@app_commands.choices(show=[app_commands.Choice(name=label, value=key) for key, label in SHOP_PAGES.items()])
 @app_commands.guild_only()
 async def shop_slash(interaction: discord.Interaction, show: Optional[str] = None):
     await interaction.response.defer()
-    kwargs, view = await shop_open(interaction.guild, interaction.user.id, interaction.user, show or "")
+    kwargs, view = await shop_open(interaction.guild, interaction.user.id, interaction.user, show or "", interaction.followup.send)
     sent = await interaction.followup.send(wait=True, **kwargs)
     if view is not None:
         view.message = sent

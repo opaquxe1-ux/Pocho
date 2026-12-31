@@ -4,7 +4,8 @@
 import shopart as sa
 
 SHOP_KIND_WORDS = {"background": "background", "backgrounds": "background", "bg": "background", "bgs": "background",
-                   "icon": "icon", "icons": "icon", "title": "title", "titles": "title"}
+                   "icon": "icon", "icons": "icon", "title": "title", "titles": "title", **dict.fromkeys(("profile", "profiles", "custom", "custom profile", "custom profiles"), "profile")}
+SHOP_PAGES = {"profile": "Custom profiles", **sa.KINDS}
 SHOP_LOOK_KEYS = {"background": "background", "icon": "shop_icon", "title": "title"}
 
 
@@ -47,15 +48,17 @@ def shop_embed(text: str, color=None, title: str = "🛍️ P shop") -> discord.
 class ShopView(GuardedView):
     """The shop. Picking something shows it on your own card first; nothing is bought until you press Buy."""
 
-    def __init__(self, uid: int, guild_id: int, name: str, user=None, kind: str = "background", key: Optional[str] = None):
+    def __init__(self, uid: int, guild_id: int, name: str, user=None, kind: str = "background", key: Optional[str] = None, send=None):
         super().__init__(timeout=300)
         self.uid, self.guild_id, self.name, self.user = uid, guild_id, name, user
-        self.kind, self.key, self.note, self.message = kind, key, "", None
+        self.kind, self.key, self.note, self.message, self.send = kind, key, "", None, send
         self.build()
 
     def build(self) -> None:
         self.clear_items()
-        self._select("What are you looking for?", [discord.SelectOption(label=label, value=k, default=k == self.kind) for k, label in sa.KINDS.items()], self.pick_kind)
+        self._select("What are you looking for?", [discord.SelectOption(label=label, value=k, default=k == self.kind) for k, label in SHOP_PAGES.items()], self.pick_kind)
+        if self.kind == "profile":
+            return self._profile_button()
         self._select("Look at one...", [discord.SelectOption(
             label=name, value=key, description="You own this" if shop_owns(self.uid, self.kind, key) else f"{price:,} P coins", default=key == self.key)
             for key, (name, price) in sa.ITEMS[self.kind].items()], self.pick_item)
@@ -69,6 +72,28 @@ class ShopView(GuardedView):
             using = shop_using(self.uid, self.kind, self.key)
             self._button("On your profile" if using else "Put it on my profile", self.use, discord.ButtonStyle.primary, using)
         self._button("Back", self.back)
+
+    def _profile_button(self) -> None:
+        price = PROFILE_PRICES["new"] if profile_charging() else 0
+        short = price - coins.balance(self.uid)
+        if profile_store.full(self.uid):
+            self._button("You have the most you can have", self.new_profile, disabled=True)
+        elif short > 0:
+            self._button(f"You need {short:,} more", self.new_profile, discord.ButtonStyle.success, True)
+        else:
+            self._button(f"New custom profile: {price:,}" if price else "New custom profile: free", self.new_profile, discord.ButtonStyle.success)
+
+    async def new_profile(self, interaction: discord.Interaction) -> None:
+        """Asks with a Pay button in a new message, then tells them how to style it."""
+        await interaction.response.defer()
+
+        async def then():
+            await self.send(embed=profile_embed(profile_made_text(self.uid), "ok"), allowed_mentions=NO_PINGS)
+            if self.message is not None and self.kind == "profile":
+                self.build()
+                e, files = await self.page()
+                await self.message.edit(embed=e, attachments=files, view=self)
+        await profile_ask(self.send, self.uid, "new", then)
 
     def _select(self, placeholder, options, callback) -> None:
         s = discord.ui.Select(placeholder=placeholder, options=options)
@@ -94,6 +119,9 @@ class ShopView(GuardedView):
     async def page(self) -> tuple[discord.Embed, list[discord.File]]:
         """The embed and picture for what's open now."""
         have = f"You have {coin_text(coins.balance(self.uid))}."
+        if self.kind == "profile":
+            return shop_embed(f"{have}\n\n**Custom profiles**\nA custom profile can have your **own pictures**, and you can keep up to {profilestore.MAX_CUSTOM} and switch between them.\n\n"
+                              f"{profile_prices_text()}\n\nYou have {len(profile_store.profiles(self.uid)) - 1} of {profilestore.MAX_CUSTOM}. See them with `{PREFIX}profile list`."), []
         if self.key is None:
             mine = [shop_name(self.kind, k) for k in shop_owned(self.uid, self.kind)]
             text = f"{have}\n\n**{sa.KINDS[self.kind]}**\n"
@@ -102,6 +130,7 @@ class ShopView(GuardedView):
                     f"**{name}**: " + ("you own this" if shop_owns(self.uid, "title", key) else coin_text(price)) for key, (name, price) in sa.ITEMS["title"].items())
             else:
                 text += "Pick one below to see it on your own profile before you buy." + (f"\nYou own: {', '.join(mine)}" if mine else "")
+            text += "\n\nWant your own pictures? Pick **Custom profiles** in the menu."
             e = shop_embed(text)
             if self.kind == "title":
                 return e, []
@@ -220,8 +249,8 @@ def shop_words_ok(command: str, rest: str) -> bool:
     w = rest.lower().split()
     if not w:
         return True
-    return sa.find(rest) is not None or command == "shop" and (
-        len(w) == 1 and w[0] in SHOP_KIND_WORDS or len(w) > 2 and w[0] in ("give", "take") and USER_TOKEN.fullmatch(w[1]) is not None)
+    return sa.find(rest) is not None or rest.lower().strip() in SHOP_KIND_WORDS or command == "shop" and (
+         len(w) > 2 and w[0] in ("give", "take") and USER_TOKEN.fullmatch(w[1]) is not None)
 
 
 def shop_owner_text(words: list[str]) -> tuple[str, bool]:
@@ -239,7 +268,7 @@ def shop_owner_text(words: list[str]) -> tuple[str, bool]:
     return (f"<@{target}> now owns **{name}**, for free." if word == "give" else f"<@{target}> doesn't own **{name}** any more. They didn't get P coins back."), True
 
 
-async def shop_open(guild, uid: int, user, rest: str) -> tuple[dict, Optional[ShopView]]:
+async def shop_open(guild, uid: int, user, rest: str, send) -> tuple[dict, Optional[ShopView]]:
     """What to send for `P shop ...`, and the view (or None for a plain answer)."""
     words = rest.split()
     kind, key = SHOP_KIND_WORDS.get(rest.lower().strip()), None
@@ -252,7 +281,7 @@ async def shop_open(guild, uid: int, user, rest: str) -> tuple[dict, Optional[Sh
     name = getattr(user, "display_name", None)
     if not isinstance(name, str):
         name = await profile_name(guild, uid)
-    view = ShopView(uid, getattr(guild, "id", 0), name, user, kind or "background", key)
+    view = ShopView(uid, getattr(guild, "id", 0), name, user, kind or "background", key, send)
     e, files = await view.page()
     return {"embed": e, "files": files, "view": view, "allowed_mentions": NO_PINGS}, view
 
@@ -267,7 +296,7 @@ async def shop_prefix(message, uid: int, rest: str) -> None:
             e = shop_embed(text, discord.Color.green() if ok else discord.Color.red())
         await message.channel.send(embed=e, allowed_mentions=NO_PINGS)
         return
-    kwargs, view = await shop_open(message.guild, uid, message.author, rest)
+    kwargs, view = await shop_open(message.guild, uid, message.author, rest, message.channel.send)
     sent = await message.channel.send(**kwargs)
     if view is not None:
         view.message = sent
