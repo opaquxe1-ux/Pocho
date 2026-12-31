@@ -1835,6 +1835,14 @@ def stats_text(guild_id: int, uid: int) -> str:
         if kit_lines:
             lines.append(f"\n{kit.emoji} **{kit.label}**")
             lines.extend(kit_lines)
+    maf = mafia_stats.get(uid)
+    if maf["games"]:
+        lines.append(f"\n🔪 **Mafia**\n{maf['wins']} won, {maf['games'] - maf['wins']} lost")
+        sides = [f"{maf[k][1]} of {maf[k][0]} as {k}" for k in ("town", "mafia", "jester") if maf[k][0]]
+        lines.append("Won " + ", ".join(sides))
+    solved, streak = puzzle_stats.data["players"].get(str(int(uid)), {}).get("solved", 0), puzzle_stats.streak(uid)
+    if solved:
+        lines.append(f"\n🧩 **Puzzles**\n{solved} solved" + (f", {streak}-day streak" if streak else ""))
     return "\n".join(lines)
 
 
