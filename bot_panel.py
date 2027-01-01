@@ -64,6 +64,8 @@ PANEL_SETTINGS = {
         "daily_chat": PanelSetting("Most from chatting in a day", "coins", 0, 1000000, *_panel_in(cn, "DAILY_CHAT")),
         "chat_low": PanelSetting("Smallest chat reward", "coins", 1, 10000, *_panel_chat(0)),
         "chat_high": PanelSetting("Biggest chat reward", "coins", 1, 10000, *_panel_chat(1)),
+        "chat_chance": PanelSetting("Chance for each chat message", "%", 0, 100, *_panel_in(cn, "CHAT_CHANCE", True)),
+        "chat_wait": PanelSetting("Wait between chat rewards", "minutes", 1, 1440, (lambda: cn.CHAT_WAIT // 60), (lambda v: setattr(cn, "CHAT_WAIT", v * 60))),
         "daily_pay": PanelSetting("Most someone can send in a day", "coins", 0, 10000000, *_panel_in(cn, "DAILY_PAY")),
     },
     "mafia": {
