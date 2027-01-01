@@ -109,16 +109,15 @@ async def coin_chat(message) -> None:
         return
     if match_command(message, message.guild.id) or match_noprefix(message):
         return
-    if coins.chat(uid, message.content):
-        for face in dict.fromkeys((emo("pocho_coin", BOT_COIN_REACTION), BOT_COIN_REACTION)):
-            try:
-                await message.add_reaction(face)
-                break
-            except discord.HTTPException:
-                pass        # try the plain coin if the custom one doesn't work
-
-
-BOT_COIN_REACTION = "🪙"
+    if channel_busy(message.channel.id, "") is not None:
+        return          # don't push a running game's board up
+    got = coins.chat(uid, message.content)
+    if got:
+        try:
+            await message.channel.send(embed=discord.Embed(description=f"<@{uid}> received {coin_text(got)} for chatting in the official server!", color=discord.Color.gold()),
+                                       allowed_mentions=NO_PINGS)
+        except discord.HTTPException:
+            pass
 
 
 # ---- commands
@@ -130,7 +129,7 @@ def coins_help_text() -> str:
             f"👥 **Beat a person:** {cn.PLAYER_WIN}, in every game including Mafia\n"
             f"🥈 **Losing** pays {round(cn.LOSS_SHARE * 100)}% of that, and a **draw** pays {round(cn.DRAW_SHARE * 100)}%\n"
             "⭕ **Tic-Tac-Toe** pays a quarter, because it's so quick\n"
-            f"💬 **Chatting** in the official server: {low} to {high} coins now and then. Look for a {emo('pocho_coin', '🪙')} on your message\n\n"
+            f"💬 **Chatting** in the official server: {low} to {high} coins now and then. I'll say so when you get some\n\n"
             f"Very short games, walking out and giving up against the bot pay nothing. After {cn.SAME_PERSON_GAMES} games a day with the same person you get {round(cn.SAME_PERSON_SHARE * 100)}%. "
             f"You can earn up to {cn.DAILY_GAMES:,} a day from games and {cn.DAILY_CHAT} from chatting. Days start at midnight UTC.\n\n"
             f"🎁 **Share them:** `{P}pay @user 100` sends coins to someone, up to {cn.DAILY_PAY:,} a day.\n"

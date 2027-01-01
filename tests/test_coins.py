@@ -27,7 +27,8 @@ check(cn.Coins(c.path).balance(1) == 1010, "saved"); check(c.change(1, -5000) ==
 check(c.board() == [(1, 70)] and c.balance(999) == 0 and "999" not in c.data, "board and strangers")
 # chatting
 c = new(); got = [c.chat(1, f"hello number {i}", NOW + i * 10) for i in range(2000)]; hits = [g for g in got if g]; when = [i for i, g in enumerate(got) if g]
-check(sum(hits) == 200 and all(1 <= h <= 15 for h in hits) and min(b - a for a, b in zip(when, when[1:])) >= 12, f"chat: limit, amounts, wait {sum(hits)}")
+check(50 < sum(hits) <= 200 and all(1 <= h <= 15 for h in hits) and min(b - a for a, b in zip(when, when[1:])) >= 90, f"chat: amounts, wait {sum(hits)}")
+wait, cn.CHAT_WAIT = cn.CHAT_WAIT, 60; c = new(); check(sum(c.chat(1, f"hello number {i}", NOW + i * 10) for i in range(2000)) == 200, "chat: limit"); cn.CHAT_WAIT = wait
 c = new(); check(sum(c.chat(1, "same text", NOW + i * 200) for i in range(60)) <= 15 and not any(c.chat(2, "ok", NOW + i * 200) for i in range(60)), "repeats and tiny messages")
 
 # paying each other
@@ -75,8 +76,8 @@ async def games():
     bot.coins_safely("test", boom); check(True, "errors never reach the game")
     # chatting
     reset(); bot.SUPPORT_GUILD_ID = 5; bot.coins.rng = NS(random=lambda: 0.0, randint=lambda a, b: 9)
-    def m(text, uid=A, gid=5): return NS(content=text, author=NS(id=uid, bot=False), guild=NS(id=gid), add_reaction=AsyncMock())
-    x = m("hello there"); await bot.coin_chat(x); check(bot.coins.balance(A) == 9 and x.add_reaction.await_args.args == ("🪙",), "official server pays"); x = m("hello again"); await bot.coin_chat(x); check(bot.coins.balance(A) == 9 and not x.add_reaction.called, "wait")
+    def m(text, uid=A, gid=5): return NS(content=text, author=NS(id=uid, bot=False), guild=NS(id=gid), add_reaction=AsyncMock(), channel=NS(id=4242, send=AsyncMock()))
+    x = m("hello there"); await bot.coin_chat(x); check(bot.coins.balance(A) == 9 and not x.add_reaction.called and "received" in x.channel.send.await_args.kwargs["embed"].description and "9 coins" in x.channel.send.await_args.kwargs["embed"].description, "official server pays, with a message"); x = m("hello again"); await bot.coin_chat(x); check(bot.coins.balance(A) == 9 and not x.channel.send.called, "wait"); bot.mafia_tables[4242] = NS(game=None); x = m("hello there", B); await bot.coin_chat(x); check(not x.channel.send.called and bot.coins.balance(B) == 0, "quiet while a game runs"); del bot.mafia_tables[4242]
     await bot.coin_chat(m("hello there", B, 6)); await bot.coin_chat(m("P stats please", C)); check(bot.coins.balance(B) == 0 and bot.coins.balance(C) == 0, "other servers and commands don't"); bot.blocklist.blacklist(D); await bot.coin_chat(m("hello there", D)); check(bot.coins.balance(D) == 0, "banned people don't"); bot.SUPPORT_GUILD_ID = 0
 
 # ---- commands

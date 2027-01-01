@@ -12,6 +12,15 @@ from typing import Optional
 # Newest first. Each section is (heading, [lines]).
 ENTRIES = [
     {
+        "version": "4.8",
+        "title": "Quieter chat coins",
+        "sections": [
+            ("🪙 Coins", [
+                "No more coin reactions. When you get coins for chatting in the official server, the bot says so in a message, and it happens less often.",
+            ]),
+        ],
+    },
+    {
         "version": "4.7",
         "title": "Several profiles",
         "sections": [
