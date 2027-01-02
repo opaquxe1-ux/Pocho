@@ -292,7 +292,7 @@ def panel_page_text(page: str) -> str:
                 f"`{PREFIX}shop price ghost 900`: change a price\n`{PREFIX}shop remove ghost`: stop selling something. People who own it keep it\n`{PREFIX}shop restore ghost`: sell it again\n\n"
                 f"Added by you: {', '.join(mine) or 'nothing yet'}\nOff sale: {', '.join(gone) or 'nothing'}")
     if page == "bot":
-        return ("**Update**: get the newest code from GitHub\n**Undo last update**: go back to the code from before the last update, if it broke something\n**Restart**: turn the bot off and on\n\n"
+        return ("**Update**: get the newest code from GitHub\n**Restart**: turn the bot off and on\n\n"
                 "If games are running, it tells you first instead of ending them.")
     lines = []
     for key, s in PANEL_SETTINGS[page].items():
@@ -366,7 +366,6 @@ class PanelView(GuardedView):
             self._button("Add a title", self.add_title, discord.ButtonStyle.success)
         else:
             self._button("Update", self._run("update"), discord.ButtonStyle.success)
-            self._button("Undo last update", self._run("rollback"), discord.ButtonStyle.danger)
             self._button("Restart", self._run("restart"))
 
     def _select(self, placeholder, options, callback) -> None:

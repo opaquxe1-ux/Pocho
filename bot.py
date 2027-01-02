@@ -2531,7 +2531,7 @@ PREFIX_COMMANDS = {
 OWNER_COMMANDS = {
     "owner", "oc", "ban", "unban", "blacklist", "remove", "bans", "games", "skip", "kick",
     "delemoji", "give", "take", "make", "unmake", "backup", "coown", "uncoown",
-    "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update", "rollback", "panel",
+    "addwin", "addloss", "resetstats", "as", "setelo", "addelo", "debug", "noprefix", "restart", "update", "panel",
     "server", "servers", "tagrole",
 }
 EMOJI_COMMANDS = {"addemoji", "emojis"}  # the owner and anyone given the emoji role
@@ -3012,7 +3012,6 @@ OWNER_HELP = (
     f"`{PREFIX}tag owner|developer`: switch your tag between 👑 [OWNER] and 💻 [DEVELOPER] (custom emojis: `pocho_owner`, `pocho_developer`, `pocho_tester`)\n"
     f"`{PREFIX}restart`: restart the bot (add `force` to restart while games are running)\n"
     f"`{PREFIX}update`: download the latest code from GitHub, then restart\n"
-    f"`{PREFIX}rollback`: an update broke something? This puts the code from before it back, then restarts\n"
     f"`{PREFIX}panel`: a menu to switch games off everywhere, and change coins, Mafia times, prices and more\n"
     f"`{PREFIX}disable pocho|chess|minesweeper|4row|ttt|bs|mafia [#channel #channel...]`: turn a game off in this channel or the channels you name (server admins can do this in their own server too)\n"
     f"`{PREFIX}enable pocho|chess|minesweeper|4row|ttt|bs|mafia [#channel #channel...]`: turn it back on. `{PREFIX}disabled` lists what's off\n"
@@ -3362,26 +3361,25 @@ async def handle_restart(message: discord.Message, command: str, tokens: list[st
     force = tokens[:1] == ["force"]
     live = {id(x): x for x in sessions.values() if x.game is not None}
     live.update({id(x): x for x in mafia_tables.values() if x.game is not None})
-    if command in ("update", "rollback"):
-        back = command == "rollback"
+    if command == "update":
         try:
-            names = await asyncio.to_thread(updater.rollback_sync if back else updater.update_sync)
+            names = await asyncio.to_thread(updater.update_sync)
         except UpdateError as err:
             return await say(f"❌ {err}")
         except Exception as err:
-            note_error(command, err)
-            return await say(f"❌ That failed ({type(err).__name__}). Nothing was changed.")
+            note_error("update", err)
+            return await say(f"❌ Update failed ({type(err).__name__}). Nothing was changed.")
         if not names:
             return await say("✅ Already up to date. Nothing to install.")
         if live and not force:
             return await say(
-                f"✅ {'Put back' if back else 'Installed'} {', '.join(names)}, but {len(live)} game(s) are running. "
+                f"✅ Installed {', '.join(names)}, but {len(live)} game(s) are running. "
                 f"Send `{PREFIX}restart force` when you want it to go live."
             )
         notes = ", ".join(names)
         if "requirements.txt" in names:
             notes += " (requirements.txt changed: a new library needs a real deploy on the host)"
-        await say(f"✅ Put back {notes}. Restarting... Don't run `{PREFIX}update` until the problem is fixed on GitHub, or it comes right back." if back else f"✅ Installed {notes}. Restarting...")
+        await say(f"✅ Installed {notes}. Restarting...")
     else:
         if live and not force:
             return await say(
@@ -3626,7 +3624,7 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
     if command == "panel":
         return await panel_prefix(message, rest)
 
-    if command in ("restart", "update", "rollback"):
+    if command in ("restart", "update"):
         return await handle_restart(message, command, tokens, say)
 
     if command == "backup":
@@ -3635,7 +3633,9 @@ async def handle_owner(message: discord.Message, command: str, rest: str) -> Non
             names += await asyncio.to_thread(backup_profile_pictures)
         except BackupError as err:
             return await say(f"❌ {err}")
-        return await say(f"✅ Backed up: {', '.join(names) if names else 'nothing to back up yet'}.")
+        if names:
+            return await say(f"✅ Backed up: {', '.join(names)}.")
+        return await say("✅ Everything is already backed up." if any(os.path.exists(p) for p in backup.files) else "⚠️ There are no data files here to back up.")
 
     if command in ("addemoji", "emojis", "delemoji"):
         return await handle_emoji(message, command, tokens, say)

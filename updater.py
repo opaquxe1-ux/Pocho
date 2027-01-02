@@ -25,7 +25,6 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_FILE = 2 * 1024 * 1024
 # Only plain source files in the top folder of the repository are ever touched.
 ALLOWED = re.compile(r"^[A-Za-z0-9_]+\.py$|^requirements\.txt$")
-NEW_FILES = "new_files.txt"     # in the previous_version folder: files the old version didn't have
 
 
 class UpdateError(Exception):
@@ -38,11 +37,14 @@ class Updater:
         self.token = (token or "").strip()
         self.branch = (branch or "main").strip() or "main"
         self.app_dir = app_dir
-        for leftover in ("previous_version.json", "previous_version.json.new"):      # the encoded copy that got the bot paused
+        # Left over from `P rollback`, which is gone. The host stops bots that keep encoded copies of code, so never bring that back.
+        for leftover in ("previous_version.json", "previous_version.json.new"):
             try:
                 os.remove(os.path.join(app_dir, leftover))
             except OSError:
                 pass
+        for folder in ("previous_version", "previous_version_new"):
+            shutil.rmtree(os.path.join(app_dir, folder), ignore_errors=True)
 
     @property
     def enabled(self) -> bool:
@@ -140,10 +142,6 @@ class Updater:
                 except OSError:
                     old[name] = None
                 tmp = path + ".new"
-                if files[name] is None:         # only when going back: a file the old version didn't have
-                    if os.path.exists(path):
-                        os.remove(path)
-                    continue
                 with open(tmp, "wb") as f:
                     f.write(files[name])
                 os.replace(tmp, path)
@@ -158,59 +156,6 @@ class Updater:
                     with open(path, "wb") as f:
                         f.write(data)
             raise UpdateError(f"Couldn't write the files ({type(err).__name__}); nothing was changed.") from None
-        self._keep(old)
-
-    # ---- going back
-    # The old files are kept as they are, readable, in their own folder. Don't pack or encode them: the host stops bots
-    # that look like they hide code (it did, on 2 January 2027, when this was one encoded file).
-    @property
-    def previous_dir(self) -> str:
-        return os.path.join(self.app_dir, "previous_version")
-
-    def _keep(self, old: dict) -> None:
-        """Remember what the files were before this change, for `P rollback`."""
-        tmp = self.previous_dir + "_new"
-        try:
-            shutil.rmtree(tmp, ignore_errors=True)
-            os.makedirs(tmp)
-            for name, data in old.items():
-                if data is not None:
-                    with open(os.path.join(tmp, name), "wb") as f:
-                        f.write(data)
-            with open(os.path.join(tmp, NEW_FILES), "w", encoding="utf-8") as f:
-                f.write("\n".join(sorted(n for n, d in old.items() if d is None)))      # these didn't exist before
-            shutil.rmtree(self.previous_dir, ignore_errors=True)
-            os.replace(tmp, self.previous_dir)
-        except OSError as err:
-            print(f"Couldn't keep the previous version: {type(err).__name__}")
-
-    def _previous(self) -> dict:
-        """{name: what was in it, or None if it didn't exist}."""
-        with open(os.path.join(self.previous_dir, NEW_FILES), encoding="utf-8") as f:
-            old: dict = {n: None for n in f.read().split() if ALLOWED.match(n)}
-        for name in os.listdir(self.previous_dir):
-            if ALLOWED.match(name):
-                with open(os.path.join(self.previous_dir, name), "rb") as f:
-                    old[name] = f.read()
-        return old
-
-    def rollback_sync(self) -> list[str]:
-        """Put back the files from before the last update (or before the last rollback). Returns their names."""
-        try:
-            old = self._previous()
-        except (OSError, ValueError):
-            old = {}
-        if not old:
-            raise UpdateError("There's no earlier version to go back to yet. It's kept from the next update on.")
-        whole = {}
-        for name in os.listdir(self.app_dir):
-            if ALLOWED.match(name):
-                with open(os.path.join(self.app_dir, name), "rb") as f:
-                    whole[name] = f.read()
-        whole.update(old)
-        self.check_loads({n: d for n, d in whole.items() if d is not None})
-        self.install(old, sorted(old))
-        return sorted(old)
 
     def update_sync(self) -> list[str]:
         """Download, check and install. Returns the names of the files that changed."""
