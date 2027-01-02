@@ -36,5 +36,7 @@ profiles.json
 prices.json
 panel.json
 previous_version.json
+previous_version/
+previous_version_new/
 profile_pictures/
 coins.json
