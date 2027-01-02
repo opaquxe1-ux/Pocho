@@ -3,7 +3,7 @@
 Read this before changing anything. It is for whoever works on the bot next (usually a new Claude chat).
 If this file and the code disagree, trust the code, and fix this file.
 
-Last updated: 2027-01-01, after pull request #116.
+Last updated: 2027-01-02, after pull request #118.
 
 ## Working with the owner
 
@@ -23,13 +23,16 @@ Last updated: 2027-01-01, after pull request #116.
 
 `P update` only installs **top-level `.py` files** (names with letters, digits and `_`, at most 2 MB each) and `requirements.txt`.
 Fonts, pictures and word lists must therefore be packed into `.py` files. A new library or a new required environment variable needs
-a real redeploy on the host, so avoid both. `P rollback` puts back the code from before the last update.
+a real redeploy on the host, so avoid both. `P rollback` puts back the code from before the last update
+(kept as plain files in `previous_version/`).
 
 ## Hard rules
 
 - Never put a token in code, chat, logs or error messages, and never ask for one. Tokens are only in the host's environment variables.
 - This repo is public. No player data in it, ever. The backup repo is a different one and must stay private.
 - The host is free and small: 256 MB memory, 3 GB disk. Draw pictures one at a time, in threads, and keep caches small.
+- The host (FadeHost) stops bots that look like they hide code. It did so on 2 January 2027 because the updater saved the old version as
+  encoded text. Never write encoded or packed code to the host. They checked the rest (packed fonts, `exec` loading, `P update`) and said it can stay.
 - Every reply is an embed. Exceptions: the `P profile` picture is sent as a plain image, and the "I'm missing Embed Links" notice is text.
 - Owner commands answer everyone else with `hahahahaha loser`.
 - Don't ping people unless they need to know (`NO_PINGS`).
