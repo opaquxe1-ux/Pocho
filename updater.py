@@ -8,9 +8,7 @@ Environment variables:
   UPDATE_BRANCH  default "main"
   UPDATE_TOKEN   a fine-grained token with Contents READ on that repo (needed because it is private)
 """
-import base64
 import io
-import json
 import os
 import re
 import shutil
@@ -27,6 +25,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_FILE = 2 * 1024 * 1024
 # Only plain source files in the top folder of the repository are ever touched.
 ALLOWED = re.compile(r"^[A-Za-z0-9_]+\.py$|^requirements\.txt$")
+NEW_FILES = "new_files.txt"     # in the previous_version folder: files the old version didn't have
 
 
 class UpdateError(Exception):
@@ -39,6 +38,11 @@ class Updater:
         self.token = (token or "").strip()
         self.branch = (branch or "main").strip() or "main"
         self.app_dir = app_dir
+        for leftover in ("previous_version.json", "previous_version.json.new"):      # the encoded copy that got the bot paused
+            try:
+                os.remove(os.path.join(app_dir, leftover))
+            except OSError:
+                pass
 
     @property
     def enabled(self) -> bool:
@@ -157,27 +161,47 @@ class Updater:
         self._keep(old)
 
     # ---- going back
+    # The old files are kept as they are, readable, in their own folder. Don't pack or encode them: the host stops bots
+    # that look like they hide code (it did, on 2 January 2027, when this was one encoded file).
     @property
-    def previous_path(self) -> str:
-        return os.path.join(self.app_dir, "previous_version.json")
+    def previous_dir(self) -> str:
+        return os.path.join(self.app_dir, "previous_version")
 
     def _keep(self, old: dict) -> None:
         """Remember what the files were before this change, for `P rollback`."""
+        tmp = self.previous_dir + "_new"
         try:
-            tmp = self.previous_path + ".new"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({n: None if d is None else base64.b64encode(d).decode() for n, d in old.items()}, f)
-            os.replace(tmp, self.previous_path)
+            shutil.rmtree(tmp, ignore_errors=True)
+            os.makedirs(tmp)
+            for name, data in old.items():
+                if data is not None:
+                    with open(os.path.join(tmp, name), "wb") as f:
+                        f.write(data)
+            with open(os.path.join(tmp, NEW_FILES), "w", encoding="utf-8") as f:
+                f.write("\n".join(sorted(n for n, d in old.items() if d is None)))      # these didn't exist before
+            shutil.rmtree(self.previous_dir, ignore_errors=True)
+            os.replace(tmp, self.previous_dir)
         except OSError as err:
             print(f"Couldn't keep the previous version: {type(err).__name__}")
+
+    def _previous(self) -> dict:
+        """{name: what was in it, or None if it didn't exist}."""
+        with open(os.path.join(self.previous_dir, NEW_FILES), encoding="utf-8") as f:
+            old: dict = {n: None for n in f.read().split() if ALLOWED.match(n)}
+        for name in os.listdir(self.previous_dir):
+            if ALLOWED.match(name):
+                with open(os.path.join(self.previous_dir, name), "rb") as f:
+                    old[name] = f.read()
+        return old
 
     def rollback_sync(self) -> list[str]:
         """Put back the files from before the last update (or before the last rollback). Returns their names."""
         try:
-            with open(self.previous_path, encoding="utf-8") as f:
-                old = {n: None if d is None else base64.b64decode(d) for n, d in json.load(f).items() if ALLOWED.match(n)}
-        except (OSError, ValueError, AttributeError):
-            raise UpdateError("There's no earlier version to go back to yet. It's kept from the next update on.") from None
+            old = self._previous()
+        except (OSError, ValueError):
+            old = {}
+        if not old:
+            raise UpdateError("There's no earlier version to go back to yet. It's kept from the next update on.")
         whole = {}
         for name in os.listdir(self.app_dir):
             if ALLOWED.match(name):
