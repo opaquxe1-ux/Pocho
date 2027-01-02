@@ -3,7 +3,7 @@
 Read this before changing anything. It is for whoever works on the bot next (usually a new Claude chat).
 If this file and the code disagree, trust the code, and fix this file.
 
-Last updated: 2027-01-02, after pull request #118.
+Last updated: 2027-01-02, after pull request #119.
 
 ## Working with the owner
 
@@ -23,8 +23,8 @@ Last updated: 2027-01-02, after pull request #118.
 
 `P update` only installs **top-level `.py` files** (names with letters, digits and `_`, at most 2 MB each) and `requirements.txt`.
 Fonts, pictures and word lists must therefore be packed into `.py` files. A new library or a new required environment variable needs
-a real redeploy on the host, so avoid both. `P rollback` puts back the code from before the last update
-(kept as plain files in `previous_version/`).
+a real redeploy on the host, so avoid both. To undo a change, use **Revert** on the merged
+pull request on GitHub, merge that, then `P update`. There was a `P rollback` command; it was removed on purpose.
 
 ## Hard rules
 
